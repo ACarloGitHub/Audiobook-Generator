@@ -1,0 +1,11 @@
+# macOS: the ONNX Runtime prebuilt archive that `ort-sys` downloads contains
+# CoreML provider objects (host_utils.mm, model.mm) that reference the
+# availability helper `___isPlatformVersionAtLeast`. On the GitHub runners the
+# link line does not carry compiler-rt's availability shim, so the link fails
+# with "Undefined symbols for architecture arm64" even when the CoreML feature
+# is not requested (the objects are in the archive regardless).
+#
+# The symbol exists in libSystem on every macOS version we support (11.0+), so
+# the linker is told to leave it for the dynamic loader instead of failing.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-U,___isPlatformVersionAtLeast"]
