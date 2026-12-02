@@ -56,13 +56,12 @@ ort = "2.0.0-rc.15"
 ndarray = "0.16"
 ureq = "3"
 
-# ort provides no CUDA (cu12) prebuilt binaries for Apple targets, so macOS
-# uses its own provider set (CoreML) and no CUDA feature.
+# macOS: no provider feature at all. The CoreML objects shipped with ort
+# 2.0.0-rc.15 fail to link on the runners ("___isPlatformVersionAtLeast",
+# undefined symbol from libort_sys), and the only consumer is the OuteTTS DAC
+# decoder, which runs fine on the CPU.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 ort = { version = "2.0.0-rc.15", features = ["cuda"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-ort = { version = "2.0.0-rc.15", features = ["coreml"] }
 
 [profile.release]
 panic = "abort"
