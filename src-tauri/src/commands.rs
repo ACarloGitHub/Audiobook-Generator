@@ -775,6 +775,14 @@ fn get_or_create_plugin(
             return Some(Arc::new(vox_plugin));
         }
     }
+    if engine_id.starts_with("ZONOS3") {
+        let paths = plugin_manager::ZonosPaths::from_app_data(&crate::config::paths::storage_dir());
+        let zonos_plugin = crate::plugins::zonos3::ZonosPlugin::new(paths, engine_id);
+        if zonos_plugin.is_installed() {
+            eprintln!("[commands] creating zonos3 plugin on-the-fly for {}", engine_id);
+            return Some(Arc::new(zonos_plugin));
+        }
+    }
     if engine_id.starts_with("OuteTTS") {
         let oute_dir = crate::config::paths::models_dir().join("outetts");
         let oute_plugin = crate::plugins::outetts::OuteTTSPlugin::new(oute_dir, engine_id);
@@ -1123,6 +1131,44 @@ pub async fn start_generation(
         return result.map_err(|e| format!("book synthesis failed: {e:#}"));
     }
 
+    // ZONOS3-Mini path (official native server, kept loaded for the book)
+    let zonos_any = plugin.as_any();
+    if let Some(zonos_plugin) = zonos_any.downcast_ref::<crate::plugins::zonos3::ZonosPlugin>() {
+        let variant_name = zonos_plugin.variant_name.clone();
+        let zonos_paths = zonos_plugin.paths.clone();
+        let voice_task = voice.clone();
+        let lang_task = language.clone();
+        let ref_audio_task = reference_audio.clone();
+        let extra_task = extra_map.clone();
+        let only_task = only_chapters.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let p = crate::plugins::zonos3::ZonosPlugin::new(zonos_paths, &variant_name);
+            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
+                let _ = app_for_task.emit("generation-progress", msg.to_string());
+            });
+            crate::plugins::zonos3::synthesize_book(
+                &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
+                voice_task.as_deref(),
+                lang_task.as_deref(),
+                ref_audio_task.as_deref(),
+                only_task.as_deref(),
+                &extra_task,
+                Some(cb),
+            )
+        })
+        .await
+        .map_err(|e| format!("synthesis task panicked: {e}"))?;
+
+        let _ = app.emit("generation-complete", ());
+        if result.is_ok() {
+            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
+        }
+        update_registry_for_book(&output_dir, Some(&engine_id));
+        crate::history::sync_converted_from_disk(&output_dir);
+        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
+    }
+
     Err(format!("engine '{}' synthesis not yet implemented", engine_id))
 }
 
@@ -1132,6 +1178,29 @@ fn resolve_output_path(path: &std::path::Path) -> PathBuf {
     } else {
         crate::config::paths::audiobooks_dir().join(path)
     }
+}
+
+/// Whether the optional ZONOS3-Mini voice-design bundle is on disk.
+#[tauri::command]
+pub fn zonos_steer_installed() -> bool {
+    let paths = plugin_manager::ZonosPaths::from_app_data(&crate::config::paths::storage_dir());
+    crate::plugins::zonos3::ZonosPlugin::new(paths, "ZONOS3-Mini").steer_installed()
+}
+
+/// The voice-design controls the engine declares (`ui` block of
+/// GET /v2/controls). Starts the engine once and releases it again.
+#[tauri::command]
+pub async fn zonos_voice_controls(
+    engine_id: String,
+    device: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = plugin_manager::ZonosPaths::from_app_data(&crate::config::paths::storage_dir());
+    let plugin = crate::plugins::zonos3::ZonosPlugin::new(paths, &engine_id);
+    let device = device.unwrap_or_else(|| "auto".to_string());
+    tokio::task::spawn_blocking(move || plugin.voice_controls(&device))
+        .await
+        .map_err(|e| format!("controls task panicked: {e}"))?
+        .map_err(|e| format!("cannot read the voice-design controls: {e:#}"))
 }
 
 #[tauri::command]

@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
-  "last_verified": "2026-11-04",
+  "version": "1.7.0",
+  "last_verified": "2026-12-02",
   "engines": {
     "qwen3tts": {
       "display_name": "Qwen3-TTS",
@@ -1241,6 +1241,771 @@
         "https://github.com/TrevorS/voxtral-mini-realtime-rs (custom Rust runtime, ggml-based)"
       ],
       "notes": "Italian supported (it_female, it_male voices). No voice cloning — preset voices only. Custom Rust runtime (not llama.cpp). Larger model (4B, 2.7GB Q4). 9 languages including Italian. High quality but requires custom runtime compilation."
+    },
+    "zonos3": {
+      "display_name": "ZONOS3-Mini",
+      "license": "Apache-2.0",
+      "runtime_license": "MIT",
+      "license_note": "Weights and the GGUF files are Apache-2.0 (Zyphra). The runtime under servers/ggml is MIT and links third-party code listed in the upstream NOTICE (NVIDIA NeMo text-processing Apache-2.0, sacremoses MIT, Unicode CLDR Unicode-3.0 and others). The bundled sidecar ships LICENSE + NOTICE.",
+      "languages": [
+        "US English",
+        "UK English",
+        "French",
+        "German",
+        "Spanish",
+        "Italian",
+        "Portuguese",
+        "Japanese",
+        "Mandarin",
+        "Korean",
+        "Arabic",
+        "Bengali",
+        "Bulgarian",
+        "Czech",
+        "Danish",
+        "Dutch",
+        "Finnish",
+        "Georgian",
+        "Greek",
+        "Gujarati",
+        "Hebrew",
+        "Hindi",
+        "Hungarian",
+        "Indonesian",
+        "Kannada",
+        "Malay",
+        "Malayalam",
+        "Marathi",
+        "Norwegian",
+        "Odia",
+        "Polish",
+        "Punjabi",
+        "Romanian",
+        "Russian",
+        "Slovak",
+        "Swedish",
+        "Tagalog",
+        "Tamil",
+        "Telugu",
+        "Thai",
+        "Turkish",
+        "Ukrainian",
+        "Urdu",
+        "Vietnamese"
+      ],
+      "language_codes": [
+        {
+          "code": "en_us",
+          "label": "US English"
+        },
+        {
+          "code": "en_gb",
+          "label": "UK English"
+        },
+        {
+          "code": "fr_fr",
+          "label": "French"
+        },
+        {
+          "code": "de",
+          "label": "German"
+        },
+        {
+          "code": "es",
+          "label": "Spanish"
+        },
+        {
+          "code": "it",
+          "label": "Italian"
+        },
+        {
+          "code": "pt_br",
+          "label": "Portuguese"
+        },
+        {
+          "code": "ja",
+          "label": "Japanese"
+        },
+        {
+          "code": "cmn",
+          "label": "Mandarin"
+        },
+        {
+          "code": "ko",
+          "label": "Korean"
+        },
+        {
+          "code": "ar",
+          "label": "Arabic"
+        },
+        {
+          "code": "bn",
+          "label": "Bengali"
+        },
+        {
+          "code": "bg",
+          "label": "Bulgarian"
+        },
+        {
+          "code": "cs",
+          "label": "Czech"
+        },
+        {
+          "code": "da",
+          "label": "Danish"
+        },
+        {
+          "code": "nl",
+          "label": "Dutch"
+        },
+        {
+          "code": "fi",
+          "label": "Finnish"
+        },
+        {
+          "code": "ka",
+          "label": "Georgian"
+        },
+        {
+          "code": "el",
+          "label": "Greek"
+        },
+        {
+          "code": "gu",
+          "label": "Gujarati"
+        },
+        {
+          "code": "he",
+          "label": "Hebrew"
+        },
+        {
+          "code": "hi",
+          "label": "Hindi"
+        },
+        {
+          "code": "hu",
+          "label": "Hungarian"
+        },
+        {
+          "code": "id",
+          "label": "Indonesian"
+        },
+        {
+          "code": "kn",
+          "label": "Kannada"
+        },
+        {
+          "code": "ms",
+          "label": "Malay"
+        },
+        {
+          "code": "ml",
+          "label": "Malayalam"
+        },
+        {
+          "code": "mr",
+          "label": "Marathi"
+        },
+        {
+          "code": "no",
+          "label": "Norwegian"
+        },
+        {
+          "code": "or",
+          "label": "Odia"
+        },
+        {
+          "code": "pl",
+          "label": "Polish"
+        },
+        {
+          "code": "pa",
+          "label": "Punjabi"
+        },
+        {
+          "code": "ro",
+          "label": "Romanian"
+        },
+        {
+          "code": "ru",
+          "label": "Russian"
+        },
+        {
+          "code": "sk",
+          "label": "Slovak"
+        },
+        {
+          "code": "sv",
+          "label": "Swedish"
+        },
+        {
+          "code": "tl",
+          "label": "Tagalog"
+        },
+        {
+          "code": "ta",
+          "label": "Tamil"
+        },
+        {
+          "code": "te",
+          "label": "Telugu"
+        },
+        {
+          "code": "th",
+          "label": "Thai"
+        },
+        {
+          "code": "tr",
+          "label": "Turkish"
+        },
+        {
+          "code": "uk",
+          "label": "Ukrainian"
+        },
+        {
+          "code": "ur",
+          "label": "Urdu"
+        },
+        {
+          "code": "vi",
+          "label": "Vietnamese"
+        }
+      ],
+      "language_source": "model/src/zonos3/registries/languages.json (server rows, 44 codes, official order)",
+      "voice_cloning": true,
+      "runtime": "zonos3-server + zonos3-cli (native C++/ggml, compiled from unmodified upstream sources)",
+      "runtime_repo": "https://github.com/Zyphra/ZONOS3-Mini",
+      "runtime_commit": "a50e14117d99181ba7f28047b451ba03ba1a09a9",
+      "runtime_submodules": {
+        "servers/ggml/ggml": "a05c9922613c6a2230dbb1d0de679519ecafb4f0",
+        "third_party/zyphra-textnorm": "170c571e75034c9a9f3bece9885c36d8dae77df8"
+      },
+      "runtime_build_requirements": "Build time only: CMake, a C++17 compiler and cargo (the official Rust text normalizer, third_party/zyphra-textnorm, is compiled by CMake via cargo). The upstream CMake applies its own patches to the ggml submodule at configure time - that is their build, not our patch. With GGML_CUDA=ON the upstream default is sm_90 (H100): pass CMAKE_CUDA_ARCHITECTURES explicitly.",
+      "runtime_binary": "zonos3-server",
+      "runtime_binary_test": "zonos3-cli",
+      "runtime_help": "Usage: zonos3-server <backbone.gguf> [--gpu|--cpu] [--port N] [--host H] [--tts-default-voices-dir DIR] [--steer steer.gguf] [--spk-encoder spk-encoder.gguf] [--max N] [--batch N]",
+      "runtime_bundle": {
+        "note": "The runtime ships INSIDE the installer as a Tauri bundle resource (src-tauri/sidecars/bundled/zonos3/ -> <install>/resources/zonos3/), together with the upstream LICENSE and NOTICE. Windows: CUDA build with CMAKE_CUDA_ARCHITECTURES=75;80;86;89;90 plus the bundled ggml-cpu backend (this is what lets the engine run without a GPU). macOS: Metal. Linux: Vulkan. The shared CUDA runtime DLLs come from the cuda-shared sidecar folder, as for the other engines.",
+        "sidecar_dir": "zonos3",
+        "binaries": [
+          "zonos3-server",
+          "zonos3-cli"
+        ],
+        "last_updated": "2026-12-02"
+      },
+      "server_args": {
+        "--gpu": "Use a GPU (discrete, else integrated, else silently falls back to CPU)",
+        "--cpu": "Force the CPU backend",
+        "--host": "Bind address (we use 127.0.0.1)",
+        "--port": "Port (the app picks a free one at runtime)",
+        "--tts-default-voices-dir": "Directory with the official voice clips / .embedding.npy files",
+        "--steer": "steer.gguf bundle: enables the voice-design controls (optional download)",
+        "--spk-encoder": "spk-encoder.gguf: encodes a user reference clip (auto-detected next to the backbone)",
+        "--max": "Frame budget per request (registry default 2000)",
+        "--batch": "Generation slots (default 8; speaker CFG needs >= 2, we do not use CFG)",
+        "--zac": "Audio decoder GGUF (zac-keep2.gguf is auto-detected next to the backbone)",
+        "--reference-idle-unload": "Seconds after which the reference encoders are freed"
+      },
+      "api": {
+        "base_url": "http://127.0.0.1:<port>",
+        "auth": "ZONOS3_ACCESS_TOKEN makes every request require an Authorization: Bearer header",
+        "capabilities": "GET /v2/capabilities (languages, decoders, max_tokens, silence_prefill)",
+        "speakers_list": "GET /v2/speakers",
+        "speakers_upload": "POST /v2/speakers with X-TTS-Session-ID (speaker_audio_base64 or speaker_embedding_base64)",
+        "generate": "POST /v2/generate {text, language, stream:false, format:\"wav\", speaker_mode:\"embedding\", ...}",
+        "controls": "GET /v2/controls (voice-design groups and directions; empty without steer.gguf)",
+        "speaker_mode_note": "Always send speaker_mode=\"embedding\": the checkpoint default is \"reference\", which demands zac-encoder.gguf (4.0 GB) + ssl-teacher.gguf (1.5 GB). Embedding mode covers the official voice embeddings and clips encoded by spk-encoder.gguf. Those two big files are NOT downloaded.",
+        "error_shape": "400 {detail} for state errors, 422 {detail:[{loc,msg,type}]} for schema errors"
+      },
+      "architecture": "11-layer, 1024-wide backbone (Gated DeltaNet + global attention, latent MoE), SuperBPE-8192 text tokenizer, speaker prompt + three condition rows (loudness, bandwidth, speaking rate), ten delayed codebooks at 15 Hz, multi-resolution iSTFT decoder to 44.1 kHz mono.",
+      "sample_rate": 44100,
+      "frame_rate_hz": 15,
+      "context_positions": 32768,
+      "codec": {
+        "name": "opus_dual_3n_600k_sched600k_r4096_step600000",
+        "type": "dual codec + multi-resolution iSTFT head (zac-keep2.gguf)",
+        "frame_rate_hz": 15,
+        "codebooks": 10,
+        "codebook_size": 4096,
+        "decoder_gguf": true,
+        "decoder_variant": "keep2_plain",
+        "reference_max_seconds": 60
+      },
+      "variants": [
+        {
+          "name": "ZONOS3-Mini",
+          "size": "100M active parameters",
+          "mode": "ptq",
+          "mode_label": "Voice Clone",
+          "description": "Zyphra ZONOS3-Mini: 44 languages, zero-shot voice cloning from a 5-60 s reference, through the official native C++/ggml server. 44.1 kHz mono output, real time on a laptop GPU.",
+          "supported_modes": [
+            "Voice Clone"
+          ],
+          "char_limit_recommended": 1200,
+          "char_limit_max": 2000,
+          "char_limit_note": "Zyphra declares NO character limit: the official budget is max_frames=2000 at 15 Hz, i.e. ~133 s of audio per request (measured 2026-12-02: complete at 1759 characters / 116.5 s, truncated at 2639). 1200 is our conservative recommendation and 2000 the ceiling derived from the official frame budget - both are our measurements, not numbers declared by Zyphra.",
+          "requires_speaker_encoder": true,
+          "requires_reference_transcript": false,
+          "files": [
+            {
+              "name": "backbone",
+              "filename_template": "backbone-ptq.gguf",
+              "quants": {
+                "PTQ": {
+                  "size_mb": 663,
+                  "size_bytes": 663150624,
+                  "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/backbone-ptq.gguf",
+                  "note": "Default backbone: Q4_0 experts + Q8_0 mixers post-training quantized."
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "shared_files": [
+        {
+          "name": "decoder",
+          "filename": "zac-keep2.gguf",
+          "size_mb": 452,
+          "size_bytes": 452325440,
+          "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/zac-keep2.gguf",
+          "required": true,
+          "note": "Multi-resolution iSTFT decoder (keep2_plain). Without it the server cannot write WAV."
+        },
+        {
+          "name": "speaker_encoder",
+          "filename": "spk-encoder.gguf",
+          "size_mb": 45,
+          "size_bytes": 45385728,
+          "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/spk-encoder.gguf",
+          "required": true,
+          "note": "Encodes a user reference clip into the 192-float voice embedding. Official voices ship their .embedding.npy and do not need it."
+        }
+      ],
+      "optional_files": [
+        {
+          "name": "steer",
+          "filename": "steer.gguf",
+          "size_kb": 205,
+          "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/steer.gguf",
+          "note": "Voice-design bundle: 25 controls in 6 groups (Who, Accent, Texture, Room, Delivery, Mood) served by GET /v2/controls. Optional: without the file the section is hidden and generation is unchanged."
+        }
+      ],
+      "voices_bundle": {
+        "repo": "Zyphra/ZONOS3-Mini",
+        "folder": "gguf/voices/",
+        "total_size_mb": 21,
+        "note": "27 official voices grouped by language, each a clip plus its ready-made .embedding.npy (896 B).",
+        "voices": [
+          {
+            "id": "Cillian_en-Irish_M_1",
+            "display_name": "Cillian en-Irish M 1",
+            "language": "English",
+            "clip_file": "Cillian_en-Irish_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Cillian_en-Irish_M_1.wav",
+            "clip_size_bytes": 852644,
+            "embedding_file": "Cillian_en-Irish_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Cillian_en-Irish_M_1.embedding.npy"
+          },
+          {
+            "id": "Imogen_en-British_F_1",
+            "display_name": "Imogen en-British F 1",
+            "language": "English",
+            "clip_file": "Imogen_en-British_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Imogen_en-British_F_1.wav",
+            "clip_size_bytes": 1117244,
+            "embedding_file": "Imogen_en-British_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Imogen_en-British_F_1.embedding.npy"
+          },
+          {
+            "id": "Jett_en-energetic_M_1",
+            "display_name": "Jett en-energetic M 1",
+            "language": "English",
+            "clip_file": "Jett_en-energetic_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Jett_en-energetic_M_1.wav",
+            "clip_size_bytes": 952604,
+            "embedding_file": "Jett_en-energetic_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Jett_en-energetic_M_1.embedding.npy"
+          },
+          {
+            "id": "Morgana_en-witch_F_1",
+            "display_name": "Morgana en-witch F 1",
+            "language": "English",
+            "clip_file": "Morgana_en-witch_F_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Morgana_en-witch_F_1.mp3",
+            "clip_size_bytes": 329812,
+            "embedding_file": "Morgana_en-witch_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Morgana_en-witch_F_1.embedding.npy"
+          },
+          {
+            "id": "Rupert_en-British_M_1",
+            "display_name": "Rupert en-British M 1",
+            "language": "English",
+            "clip_file": "Rupert_en-British_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Rupert_en-British_M_1.wav",
+            "clip_size_bytes": 1164284,
+            "embedding_file": "Rupert_en-British_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Rupert_en-British_M_1.embedding.npy"
+          },
+          {
+            "id": "Sakura_en-anime_F_1",
+            "display_name": "Sakura en-anime F 1",
+            "language": "English",
+            "clip_file": "Sakura_en-anime_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Sakura_en-anime_F_1.wav",
+            "clip_size_bytes": 1328924,
+            "embedding_file": "Sakura_en-anime_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Sakura_en-anime_F_1.embedding.npy"
+          },
+          {
+            "id": "Savannah_en-American_F_1",
+            "display_name": "Savannah en-American F 1",
+            "language": "English",
+            "clip_file": "Savannah_en-American_F_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Savannah_en-American_F_1.mp3",
+            "clip_size_bytes": 183527,
+            "embedding_file": "Savannah_en-American_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Savannah_en-American_F_1.embedding.npy"
+          },
+          {
+            "id": "Thaddeus_en-announcervoice_M_1",
+            "display_name": "Thaddeus en-announcervoice M 1",
+            "language": "English",
+            "clip_file": "Thaddeus_en-announcervoice_M_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Thaddeus_en-announcervoice_M_1.mp3",
+            "clip_size_bytes": 247474,
+            "embedding_file": "Thaddeus_en-announcervoice_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Thaddeus_en-announcervoice_M_1.embedding.npy"
+          },
+          {
+            "id": "Willow_en-asrm_F_1",
+            "display_name": "Willow en-asrm F 1",
+            "language": "English",
+            "clip_file": "Willow_en-asrm_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Willow_en-asrm_F_1.wav",
+            "clip_size_bytes": 2193284,
+            "embedding_file": "Willow_en-asrm_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Willow_en-asrm_F_1.embedding.npy"
+          },
+          {
+            "id": "Wyatt_en-American_M_1",
+            "display_name": "Wyatt en-American M 1",
+            "language": "English",
+            "clip_file": "Wyatt_en-American_M_1.ogg",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Wyatt_en-American_M_1.ogg",
+            "clip_size_bytes": 147400,
+            "embedding_file": "Wyatt_en-American_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/English/Wyatt_en-American_M_1.embedding.npy"
+          },
+          {
+            "id": "Gaspard_fr_M_1",
+            "display_name": "Gaspard fr M 1",
+            "language": "French",
+            "clip_file": "Gaspard_fr_M_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/French/Gaspard_fr_M_1.mp3",
+            "clip_size_bytes": 303899,
+            "embedding_file": "Gaspard_fr_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/French/Gaspard_fr_M_1.embedding.npy"
+          },
+          {
+            "id": "Liesel_de_F_1",
+            "display_name": "Liesel de F 1",
+            "language": "German",
+            "clip_file": "Liesel_de_F_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/German/Liesel_de_F_1.mp3",
+            "clip_size_bytes": 182273,
+            "embedding_file": "Liesel_de_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/German/Liesel_de_F_1.embedding.npy"
+          },
+          {
+            "id": "Wolfgang_de_M_1",
+            "display_name": "Wolfgang de M 1",
+            "language": "German",
+            "clip_file": "Wolfgang_de_M_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/German/Wolfgang_de_M_1.mp3",
+            "clip_size_bytes": 196483,
+            "embedding_file": "Wolfgang_de_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/German/Wolfgang_de_M_1.embedding.npy"
+          },
+          {
+            "id": "Ananya_hi_F_1",
+            "display_name": "Ananya hi F 1",
+            "language": "Hindi",
+            "clip_file": "Ananya_hi_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Hindi/Ananya_hi_F_1.wav",
+            "clip_size_bytes": 1123124,
+            "embedding_file": "Ananya_hi_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Hindi/Ananya_hi_F_1.embedding.npy"
+          },
+          {
+            "id": "Arjun_hi_M_1",
+            "display_name": "Arjun hi M 1",
+            "language": "Hindi",
+            "clip_file": "Arjun_hi_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Hindi/Arjun_hi_M_1.wav",
+            "clip_size_bytes": 1029044,
+            "embedding_file": "Arjun_hi_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Hindi/Arjun_hi_M_1.embedding.npy"
+          },
+          {
+            "id": "Ginevra_it_F_1",
+            "display_name": "Ginevra it F 1",
+            "language": "Italian",
+            "clip_file": "Ginevra_it_F_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Italian/Ginevra_it_F_1.mp3",
+            "clip_size_bytes": 179347,
+            "embedding_file": "Ginevra_it_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Italian/Ginevra_it_F_1.embedding.npy"
+          },
+          {
+            "id": "Lorenzo_it_M_1",
+            "display_name": "Lorenzo it M 1",
+            "language": "Italian",
+            "clip_file": "Lorenzo_it_M_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Italian/Lorenzo_it_M_1.mp3",
+            "clip_size_bytes": 196483,
+            "embedding_file": "Lorenzo_it_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Italian/Lorenzo_it_M_1.embedding.npy"
+          },
+          {
+            "id": "Minjun_ko_M_1",
+            "display_name": "Minjun ko M 1",
+            "language": "Korean",
+            "clip_file": "Minjun_ko_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Korean/Minjun_ko_M_1.wav",
+            "clip_size_bytes": 1052564,
+            "embedding_file": "Minjun_ko_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Korean/Minjun_ko_M_1.embedding.npy"
+          },
+          {
+            "id": "Seoyeon_ko_F_1",
+            "display_name": "Seoyeon ko F 1",
+            "language": "Korean",
+            "clip_file": "Seoyeon_ko_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Korean/Seoyeon_ko_F_1.wav",
+            "clip_size_bytes": 1017284,
+            "embedding_file": "Seoyeon_ko_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Korean/Seoyeon_ko_F_1.embedding.npy"
+          },
+          {
+            "id": "Haoran_zh-energetic_M_1",
+            "display_name": "Haoran zh-energetic M 1",
+            "language": "Mandarin Chinese",
+            "clip_file": "Haoran_zh-energetic_M_1.mp3",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Mandarin%20Chinese/Haoran_zh-energetic_M_1.mp3",
+            "clip_size_bytes": 173914,
+            "embedding_file": "Haoran_zh-energetic_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Mandarin%20Chinese/Haoran_zh-energetic_M_1.embedding.npy"
+          },
+          {
+            "id": "Meilin_zh-energetic_F_1",
+            "display_name": "Meilin zh-energetic F 1",
+            "language": "Mandarin Chinese",
+            "clip_file": "Meilin_zh-energetic_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Mandarin%20Chinese/Meilin_zh-energetic_F_1.wav",
+            "clip_size_bytes": 993764,
+            "embedding_file": "Meilin_zh-energetic_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Mandarin%20Chinese/Meilin_zh-energetic_F_1.embedding.npy"
+          },
+          {
+            "id": "Leonor_pt_F_1",
+            "display_name": "Leonor pt F 1",
+            "language": "Portuguese",
+            "clip_file": "Leonor_pt_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Portuguese/Leonor_pt_F_1.wav",
+            "clip_size_bytes": 1076084,
+            "embedding_file": "Leonor_pt_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Portuguese/Leonor_pt_F_1.embedding.npy"
+          },
+          {
+            "id": "Thiago_pt_M_1",
+            "display_name": "Thiago pt M 1",
+            "language": "Portuguese",
+            "clip_file": "Thiago_pt_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Portuguese/Thiago_pt_M_1.wav",
+            "clip_size_bytes": 1281884,
+            "embedding_file": "Thiago_pt_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Portuguese/Thiago_pt_M_1.embedding.npy"
+          },
+          {
+            "id": "Rodrigo_es_M_1",
+            "display_name": "Rodrigo es M 1",
+            "language": "Spanish",
+            "clip_file": "Rodrigo_es_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Spanish/Rodrigo_es_M_1.wav",
+            "clip_size_bytes": 923204,
+            "embedding_file": "Rodrigo_es_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Spanish/Rodrigo_es_M_1.embedding.npy"
+          },
+          {
+            "id": "Ximena_es_F_1",
+            "display_name": "Ximena es F 1",
+            "language": "Spanish",
+            "clip_file": "Ximena_es_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Spanish/Ximena_es_F_1.wav",
+            "clip_size_bytes": 1152524,
+            "embedding_file": "Ximena_es_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Spanish/Ximena_es_F_1.embedding.npy"
+          },
+          {
+            "id": "Chaitanya_te_M_1",
+            "display_name": "Chaitanya te M 1",
+            "language": "Telugu",
+            "clip_file": "Chaitanya_te_M_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Telugu/Chaitanya_te_M_1.wav",
+            "clip_size_bytes": 917324,
+            "embedding_file": "Chaitanya_te_M_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Telugu/Chaitanya_te_M_1.embedding.npy"
+          },
+          {
+            "id": "Sravya_te_F_1",
+            "display_name": "Sravya te F 1",
+            "language": "Telugu",
+            "clip_file": "Sravya_te_F_1.wav",
+            "clip_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Telugu/Sravya_te_F_1.wav",
+            "clip_size_bytes": 999644,
+            "embedding_file": "Sravya_te_F_1.embedding.npy",
+            "embedding_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/voices/Telugu/Sravya_te_F_1.embedding.npy"
+          }
+        ]
+      },
+      "parameters": {
+        "temperature": {
+          "type": "float",
+          "default": 0.75,
+          "api_field": "temperature",
+          "description": "Talker sampling temperature. Official default 0.75; Zyphra declares no min/max."
+        },
+        "topk": {
+          "type": "int",
+          "default": 80,
+          "api_field": "topk",
+          "description": "Top-k sampling. Official default 80; no min/max declared."
+        },
+        "top_p": {
+          "type": "float",
+          "default": 0.69,
+          "api_field": "top_p",
+          "description": "Nucleus sampling. Official default 0.69; no min/max declared."
+        },
+        "min_p": {
+          "type": "float",
+          "default": 0.0,
+          "api_field": "min_p",
+          "description": "Min-p sampling. Official default 0.0 (disabled); no min/max declared."
+        },
+        "repetition_penalty": {
+          "type": "float",
+          "default": 2.4,
+          "api_field": "repetition_penalty",
+          "description": "Repetition penalty. Official default 2.4; no min/max declared."
+        },
+        "repetition_window": {
+          "type": "int",
+          "default": 96,
+          "api_field": "repetition_window",
+          "description": "Penalty window in frames. Official default 96; no min/max declared."
+        },
+        "repetition_codebooks": {
+          "type": "int",
+          "default": 6,
+          "api_field": "repetition_codebooks",
+          "description": "Codebooks the penalty looks at. Official default 6; no min/max declared."
+        },
+        "silence_prefill_frames": {
+          "type": "int",
+          "default": 3,
+          "min": 0,
+          "max": 30,
+          "api_field": "silence_prefill_frames",
+          "description": "Codec-silence frames prefilled after the text (their audio is never emitted). Official default 3, official maximum 30."
+        },
+        "max_tokens": {
+          "type": "int",
+          "default": 2000,
+          "min": 1,
+          "max": 2000,
+          "api_field": "max_tokens",
+          "description": "Frame budget of a request (15 frames = 1 s). Official default and checkpoint limit: 2000 frames = ~133 s. The server shrinks it to the rows the prompt leaves."
+        },
+        "headroom_db": {
+          "type": "float",
+          "default": 3.0,
+          "min": 0.0,
+          "max": 24.0,
+          "api_field": "headroom_db",
+          "description": "Output attenuation applied by the decoder. Official range 0-24, default 3 (the decoder's own headroom)."
+        },
+        "seed": {
+          "type": "int",
+          "default": -1,
+          "min": 0,
+          "max": 4294967295,
+          "api_field": "seed",
+          "description": "Sampling seed, -1 = drawn by the server (official range 0..4294967295; null = random)."
+        },
+        "text_normalization": {
+          "type": "bool",
+          "default": true,
+          "api_field": "text_normalization",
+          "description": "Official text normalization (Rust normalizer with the 43-language grammars). On by default; measured 2026-12-02 to change the output."
+        }
+      },
+      "mode_specific_params": {
+        "device": {
+          "type": "string",
+          "default": "auto",
+          "options": [
+            "auto",
+            "gpu",
+            "cpu"
+          ],
+          "description": "Backend the server is started with. auto = --gpu (discrete, else integrated, else CPU); gpu = --gpu; cpu = --cpu. Measured 2026-12-02 on an RTX 3090 + Ryzen 7 5800X: 13.6x realtime on GPU, 2.7x on CPU, ~1.8-2.0 GB of VRAM."
+        },
+        "voice_mode": {
+          "type": "string",
+          "default": "embedding",
+          "options": [
+            "embedding"
+          ],
+          "description": "Always embedding (official voice embeddings or a clip encoded by spk-encoder.gguf). The checkpoint default 'reference' mode would require two files we do not ship."
+        }
+      },
+      "sources": [
+        {
+          "what": "Model card, languages, licences",
+          "url": "https://huggingface.co/Zyphra/ZONOS3-Mini",
+          "verified": "2026-12-02"
+        },
+        {
+          "what": "Native ggml runtime (flags, models, HTTP API)",
+          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/ggml/README.md",
+          "verified": "2026-12-02"
+        },
+        {
+          "what": "Sampling defaults and limits",
+          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/generation.json",
+          "verified": "2026-12-02"
+        },
+        {
+          "what": "Request schema (GenerationOptions)",
+          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/api/openapi.yaml",
+          "verified": "2026-12-02"
+        },
+        {
+          "what": "Language codes",
+          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/languages.json",
+          "verified": "2026-12-02"
+        }
+      ],
+      "notes": [
+        "Measured 2026-12-02 on Windows 11, RTX 3090 24 GB, Ryzen 7 5800X: 879 characters -> 56.1 s of audio in 4.1 s on GPU (13.6x realtime) and 19.7 s on CPU (2.7x).",
+        "VRAM measured with nvidia-smi: 3278 MiB idle desktop -> 5129 MiB loaded -> 5283 MiB during a long request -> 3278 MiB after closing (~1.8 GB loaded, ~2.0 GB peak).",
+        "Output is 44.1 kHz mono WAV; the server applies the official soft limiter at -1 dBFS (the CLI does not: its peak exceeded 1.0).",
+        "Windows is not declared tested by Zyphra: verified here with MSVC 19.39 + CUDA 12.8, x64, arch 86.",
+        "The bundled ggml-cpu backend is what lets this engine run without a GPU.",
+        "No Python at runtime: Python is needed only for speech editing (/v2/edit), plugins and the studio, none of which we use."
+      ]
     }
   },
   "retired_engines": {

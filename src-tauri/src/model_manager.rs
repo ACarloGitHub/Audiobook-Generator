@@ -114,6 +114,173 @@ fn audio8_dir(app: &AppHandle) -> PathBuf {
     app_models_root(app).join("audio8")
 }
 
+// ---------------------------------------------------------------------------
+// ZONOS3-Mini (Zyphra): one backbone + two shared companions, plus two
+// optional groups (the 27 official voices and the voice-design bundle).
+// Parsing is Value-based and isolated here, so the other engines' JSON
+// structure cannot break it (and vice versa).
+// ---------------------------------------------------------------------------
+
+const ZONOS3_ROW: &str = "ZONOS3-Mini";
+const ZONOS3_VOICES_ROW: &str = "ZONOS3-Mini voices";
+const ZONOS3_STEER_ROW: &str = "ZONOS3-Mini voice design";
+
+fn parse_zonos3_engine() -> Result<serde_json::Value, String> {
+    let raw: serde_json::Value = serde_json::from_str(ENGINE_REGISTRY)
+        .map_err(|e| format!("parse engine_registry.json: {e}"))?;
+    raw.get("engines")
+        .and_then(|e| e.get("zonos3"))
+        .cloned()
+        .ok_or_else(|| "zonos3 not found in engine_registry.json".to_string())
+}
+
+fn zonos3_dir(app: &AppHandle) -> PathBuf {
+    app_models_root(app).join("zonos3")
+}
+
+fn zonos3_voices_dir(app: &AppHandle) -> PathBuf {
+    zonos3_dir(app).join("voices")
+}
+
+/// One downloadable file of the engine: file name on disk + URL.
+struct ZonosRemoteFile {
+    filename: String,
+    url: String,
+}
+
+/// The three files the engine needs before it can synthesize anything:
+/// the backbone, the 44.1 kHz decoder and the speaker encoder.
+fn zonos3_core_files() -> Result<Vec<ZonosRemoteFile>, String> {
+    let entry = parse_zonos3_engine()?;
+    let mut out = Vec::new();
+
+    let file = entry
+        .pointer("/variants/0/files/0")
+        .ok_or_else(|| "zonos3: backbone entry missing in the registry".to_string())?;
+    let filename = file
+        .get("filename_template")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "zonos3: backbone filename_template missing".to_string())?;
+    let quant = file
+        .pointer("/quants/PTQ")
+        .ok_or_else(|| "zonos3: backbone quant PTQ missing".to_string())?;
+    out.push(ZonosRemoteFile {
+        filename: filename.to_string(),
+        url: quant
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "zonos3: backbone url missing".to_string())?
+            .to_string(),
+    });
+
+    for shared in entry
+        .get("shared_files")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let filename = shared.get("filename").and_then(|v| v.as_str());
+        let url = shared.get("url").and_then(|v| v.as_str());
+        if let (Some(filename), Some(url)) = (filename, url) {
+            out.push(ZonosRemoteFile {
+                filename: filename.to_string(),
+                url: url.to_string(),
+            });
+        }
+    }
+    if out.len() < 3 {
+        return Err(format!(
+            "zonos3: expected 3 required files in the registry, found {}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// One official voice: clip + its ready-made embedding, both stored under
+/// `voices/<language>/` so the server lists them itself.
+struct ZonosVoiceFile {
+    language: String,
+    filename: String,
+    url: String,
+}
+
+fn zonos3_voice_files() -> Result<Vec<ZonosVoiceFile>, String> {
+    let entry = parse_zonos3_engine()?;
+    let voices = entry
+        .pointer("/voices_bundle/voices")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "zonos3: voices_bundle.voices missing in the registry".to_string())?;
+    let mut out = Vec::new();
+    for voice in voices {
+        let language = voice.get("language").and_then(|v| v.as_str());
+        for (file_key, url_key) in [
+            ("clip_file", "clip_url"),
+            ("embedding_file", "embedding_url"),
+        ] {
+            if let (Some(filename), Some(url)) = (
+                voice.get(file_key).and_then(|v| v.as_str()),
+                voice.get(url_key).and_then(|v| v.as_str()),
+            ) {
+                out.push(ZonosVoiceFile {
+                    language: language.unwrap_or("Other").to_string(),
+                    filename: filename.to_string(),
+                    url: url.to_string(),
+                });
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("zonos3: no voice files declared in the registry".to_string());
+    }
+    Ok(out)
+}
+
+fn zonos3_steer_file() -> Result<ZonosRemoteFile, String> {
+    let entry = parse_zonos3_engine()?;
+    let steer = entry
+        .get("optional_files")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .find(|f| f.get("name").and_then(|n| n.as_str()) == Some("steer"))
+        .ok_or_else(|| "zonos3: steer file not declared in the registry".to_string())?;
+    Ok(ZonosRemoteFile {
+        filename: steer
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "zonos3: steer filename missing".to_string())?
+            .to_string(),
+        url: steer
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "zonos3: steer url missing".to_string())?
+            .to_string(),
+    })
+}
+
+fn zonos3_core_installed(app: &AppHandle) -> bool {
+    zonos3_core_files()
+        .map(|files| files.iter().all(|f| zonos3_dir(app).join(&f.filename).exists()))
+        .unwrap_or(false)
+}
+
+fn zonos3_voices_installed(app: &AppHandle) -> bool {
+    zonos3_voice_files()
+        .map(|files| {
+            files
+                .iter()
+                .all(|f| zonos3_voices_dir(app).join(&f.language).join(&f.filename).exists())
+        })
+        .unwrap_or(false)
+}
+
+fn zonos3_steer_installed(app: &AppHandle) -> bool {
+    zonos3_steer_file()
+        .map(|f| zonos3_dir(app).join(&f.filename).exists())
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VoxEngineDef {
     variants: Vec<VoxVariantDef>,
@@ -468,6 +635,49 @@ pub fn list_models(app: &AppHandle) -> Vec<ModelListEntry> {
         }
     }
 
+    // ZONOS3-Mini: the model row, the optional official voices and the optional
+    // voice-design bundle are three separate rows, like the other engines.
+    if parse_zonos3_engine().is_ok() {
+        let dir = zonos3_dir(app);
+        let core_installed = zonos3_core_installed(app);
+        out.push(ModelListEntry {
+            name: ZONOS3_ROW.into(),
+            engine_id: "zonos3".into(),
+            format: "GGUF".into(),
+            license: "Apache 2.0".into(),
+            size_mb: 663 + 452 + 45,
+            installed: core_installed,
+            essential_present: core_installed,
+            dest: dir.to_string_lossy().to_string(),
+            supported: true,
+            note: None,
+        });
+        out.push(ModelListEntry {
+            name: ZONOS3_VOICES_ROW.into(),
+            engine_id: "zonos3".into(),
+            format: "audio + embeddings".into(),
+            license: "Apache 2.0".into(),
+            size_mb: 21,
+            installed: zonos3_voices_installed(app),
+            essential_present: true,
+            dest: zonos3_voices_dir(app).to_string_lossy().to_string(),
+            supported: true,
+            note: Some("Optional: the 27 official voices (Italian Ginevra and Lorenzo among them).".into()),
+        });
+        out.push(ModelListEntry {
+            name: ZONOS3_STEER_ROW.into(),
+            engine_id: "zonos3".into(),
+            format: "GGUF".into(),
+            license: "Apache 2.0".into(),
+            size_mb: 1,
+            installed: zonos3_steer_installed(app),
+            essential_present: true,
+            dest: dir.to_string_lossy().to_string(),
+            supported: true,
+            note: Some("Optional: enables the voice-design controls (gender, age, texture, mood, pace, accent).".into()),
+        });
+    }
+
     out
 }
 
@@ -478,6 +688,42 @@ pub fn is_model_installed(name: &str, app: &AppHandle) -> bool {
 }
 
 pub fn remove_model(name: &str, app: &AppHandle) -> Result<(), String> {
+    // ZONOS3-Mini rows: the core row removes the three model files (never the
+    // voices), the voices row its clips/embeddings, the steer row its bundle.
+    if name == ZONOS3_ROW {
+        if let Ok(files) = zonos3_core_files() {
+            for file in files {
+                let path = zonos3_dir(app).join(&file.filename);
+                if path.exists() {
+                    std::fs::remove_file(&path)
+                        .map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+                }
+            }
+        }
+        let _ = app.emit("engine-status-changed", ());
+        return Ok(());
+    }
+    if name == ZONOS3_VOICES_ROW {
+        let dir = zonos3_voices_dir(app);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| format!("failed to remove {}: {e}", dir.display()))?;
+        }
+        let _ = app.emit("engine-status-changed", ());
+        return Ok(());
+    }
+    if name == ZONOS3_STEER_ROW {
+        if let Ok(file) = zonos3_steer_file() {
+            let path = zonos3_dir(app).join(&file.filename);
+            if path.exists() {
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+            }
+        }
+        let _ = app.emit("engine-status-changed", ());
+        return Ok(());
+    }
+
     // Audio8 per-quant rows: each row is one standalone GGUF.
     if let Ok(a8) = parse_audio8_engine() {
         if let Some((variant, quant)) = audio8_row_quant(name, &a8) {
@@ -554,6 +800,10 @@ pub async fn download_model(
     name: &str,
     app: &AppHandle,
 ) -> Result<ModelDownloadResult, String> {
+    if name == ZONOS3_ROW || name == ZONOS3_VOICES_ROW || name == ZONOS3_STEER_ROW {
+        return download_zonos3(name, app).await;
+    }
+
     if let Ok(a8) = parse_audio8_engine() {
         if let Some((variant, quant)) = audio8_row_quant(name, &a8) {
             return download_audio8_model(variant, &quant, app).await;
@@ -711,6 +961,100 @@ async fn download_audio8_model(
         total_bytes,
         files: vec![local_name],
         path: dest.to_string_lossy().to_string(),
+    })
+}
+
+async fn download_zonos3(name: &str, app: &AppHandle) -> Result<ModelDownloadResult, String> {
+    let dir = zonos3_dir(app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create dest dir: {e}"))?;
+
+    // Voices live in their own tree (voices/<language>/<file>) because the
+    // engine lists that folder itself as its default voices directory.
+    if name == ZONOS3_VOICES_ROW {
+        let voices_dir = zonos3_voices_dir(app);
+        std::fs::create_dir_all(&voices_dir).map_err(|e| format!("create dest dir: {e}"))?;
+        let mut total_bytes = 0u64;
+        let mut files: Vec<String> = Vec::new();
+        for file in zonos3_voice_files()? {
+            let dest = voices_dir.join(&file.language).join(&file.filename);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("create dest dir: {e}"))?;
+            }
+            if dest.exists() {
+                let _ = app.emit(
+                    "model-progress",
+                    serde_json::json!({
+                        "model": name, "file": file.filename, "phase": "already_present",
+                        "bytes": 0, "total": 0, "speed_bps": 0, "eta_seconds": null
+                    }),
+                );
+            } else {
+                download_to_file_async(
+                    app,
+                    &format!("{}:{}", name, file.filename),
+                    &file.filename,
+                    &file.url,
+                    &dest,
+                )
+                .await?;
+            }
+            total_bytes += std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            files.push(file.filename);
+        }
+        return Ok(ModelDownloadResult {
+            model_name: name.to_string(),
+            installed: zonos3_voices_installed(app),
+            total_bytes,
+            files,
+            path: voices_dir.to_string_lossy().to_string(),
+        });
+    }
+
+    // Core row (backbone + decoder + speaker encoder) or the steer bundle.
+    let targets: Vec<ZonosRemoteFile> = if name == ZONOS3_STEER_ROW {
+        vec![zonos3_steer_file()?]
+    } else {
+        zonos3_core_files()?
+    };
+
+    let mut total_bytes = 0u64;
+    let mut files: Vec<String> = Vec::new();
+    for file in targets {
+        let dest = dir.join(&file.filename);
+        if dest.exists() {
+            let _ = app.emit(
+                "model-progress",
+                serde_json::json!({
+                    "model": name, "file": file.filename, "phase": "already_present",
+                    "bytes": 0, "total": 0, "speed_bps": 0, "eta_seconds": null
+                }),
+            );
+        } else {
+            download_to_file_async(
+                app,
+                &format!("{}:{}", name, file.filename),
+                &file.filename,
+                &file.url,
+                &dest,
+            )
+            .await?;
+        }
+        total_bytes += std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        files.push(file.filename);
+    }
+
+    let installed = if name == ZONOS3_STEER_ROW {
+        zonos3_steer_installed(app)
+    } else {
+        zonos3_core_installed(app)
+    };
+    let _ = app.emit("engine-status-changed", ());
+    Ok(ModelDownloadResult {
+        model_name: name.to_string(),
+        installed,
+        total_bytes,
+        files,
+        path: dir.to_string_lossy().to_string(),
     })
 }
 
@@ -951,5 +1295,44 @@ mod tests {
         let vox = parse_voxcpm2_engine().expect("voxcpm2 engine in registry");
         assert!(vox_row_quant("VoxCPM2 Q4_K_M", &vox).is_none());
         assert!(vox_row_quant("Qwen3-TTS 1.7B", &vox).is_none());
+    }
+}
+
+#[cfg(test)]
+mod zonos3_registry_tests {
+    use super::*;
+
+    #[test]
+    fn core_files_are_the_backbone_the_decoder_and_the_speaker_encoder() {
+        let files = zonos3_core_files().expect("zonos3 in registry");
+        let names: Vec<&str> = files.iter().map(|f| f.filename.as_str()).collect();
+        assert_eq!(names, vec!["backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf"]);
+        assert!(files.iter().all(|f| f.url.starts_with("https://huggingface.co/Zyphra/ZONOS3-Mini/")));
+    }
+
+    #[test]
+    fn voice_files_are_clip_plus_embedding_for_all_27_official_voices() {
+        let files = zonos3_voice_files().expect("voices in registry");
+        // 27 voices x (clip + embedding)
+        assert_eq!(files.len(), 54);
+        assert!(files
+            .iter()
+            .any(|f| f.language == "Italian" && f.filename == "Ginevra_it_F_1.mp3"));
+        // The Mandarin folder contains a space: the stored URL must be encoded.
+        assert!(files.iter().all(|f| !f.url.contains(' ')));
+    }
+
+    #[test]
+    fn the_optional_voice_design_bundle_is_the_small_steer_file() {
+        let steer = zonos3_steer_file().expect("steer in registry");
+        assert_eq!(steer.filename, "steer.gguf");
+        assert!(steer.url.ends_with("/steer.gguf"));
+    }
+
+    #[test]
+    fn the_three_panel_rows_have_distinct_names() {
+        assert_ne!(ZONOS3_ROW, ZONOS3_VOICES_ROW);
+        assert_ne!(ZONOS3_ROW, ZONOS3_STEER_ROW);
+        assert_ne!(ZONOS3_VOICES_ROW, ZONOS3_STEER_ROW);
     }
 }

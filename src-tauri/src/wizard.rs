@@ -71,6 +71,8 @@ pub struct DependencyStatus {
     pub voxcpm2_path: Option<String>,
     pub audio8_installed: bool,
     pub audio8_path: Option<String>,
+    pub zonos3_installed: bool,
+    pub zonos3_path: Option<String>,
     pub ort_installed: bool,
     pub cudnn_installed: bool,
 }
@@ -236,6 +238,10 @@ pub fn check_dependencies(_app: AppHandle) -> DependencyStatus {
     let audio8_path = sidecars::sidecar_binary("audio8", audio8_exe);
     let audio8_installed = audio8_path.is_some();
 
+    let zonos3_exe = if cfg!(windows) { "zonos3-server.exe" } else { "zonos3-server" };
+    let zonos3_path = sidecars::sidecar_binary("zonos3", zonos3_exe);
+    let zonos3_installed = zonos3_path.is_some();
+
     // ONNX Runtime is a Rust dependency (ort crate); if the app is running it is available.
     let ort_installed = true;
 
@@ -264,6 +270,8 @@ pub fn check_dependencies(_app: AppHandle) -> DependencyStatus {
         voxcpm2_path: voxcpm2_path.map(|p| p.to_string_lossy().to_string()),
         audio8_installed,
         audio8_path: audio8_path.map(|p| p.to_string_lossy().to_string()),
+        zonos3_installed,
+        zonos3_path: zonos3_path.map(|p| p.to_string_lossy().to_string()),
         ort_installed,
         cudnn_installed,
     }
@@ -281,13 +289,13 @@ pub fn get_wizard_steps() -> Vec<WizardStep> {
         WizardStep {
             id: "hardware".into(),
             title: "Hardware Detection".into(),
-            description: "Detecting your GPU and recommended compute backend.".into(),
+            description: "Detecting your GPU and recommended compute backend. The engines need a GPU; ZONOS3-Mini also runs on the CPU, more slowly.".into(),
             completed: false,
         },
         WizardStep {
             id: "components".into(),
             title: "Bundled Components".into(),
-            description: "Verifying the engine binaries shipped with the installer (llama-server, qwen-tts, voxcpm2-cli, audiocpp_cli). ffmpeg is optional and never downloaded.".into(),
+            description: "Verifying the engine binaries shipped with the installer (llama-server, qwen-tts, voxcpm2-cli, audiocpp_cli, zonos3-server). ffmpeg is optional and never downloaded.".into(),
             completed: false,
         },
         WizardStep {

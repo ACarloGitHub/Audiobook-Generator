@@ -70,6 +70,13 @@
     "license": "Apache-2.0"
   },
   {
+    "name": "ZONOS3-Mini",
+    "type": "external_process",
+    "engine_id": "zonos3",
+    "description": "Zyphra ZONOS3-Mini — 44 languages, zero-shot voice cloning, 44.1 kHz, voice-design controls, via the native zonos3-server (GPU or CPU)",
+    "license": "Apache-2.0"
+  },
+  {
     "name": "NeuTTS-Air-q4",
     "type": "external_process",
     "engine_id": "neuttsair",

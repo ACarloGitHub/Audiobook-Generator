@@ -179,6 +179,34 @@ pub fn tts_model_config() -> HashMap<&'static str, TtsModelConfig> {
         },
     );
 
+    m.insert(
+        "ZONOS3-Mini",
+        TtsModelConfig {
+            mode: Some("Voice Clone".into()),
+            supported_modes: Some(vec!["Voice Clone".into()]),
+            note: Some(
+                "Zyphra ZONOS3-Mini: 44 languages, zero-shot voice cloning from a 5-60 s reference, 44.1 kHz \
+                 output. Zyphra declares no character limit: the official budget is 2000 frames (~133 s of \
+                 audio) per request, measured 2026-12-02."
+                    .into(),
+            ),
+            // Measured 2026-12-02 on CUDA against the official 2000-frame budget:
+            // 1759 characters completed (116.5 s of audio), 2639 were truncated at
+            // 132.7 s. 1200 leaves room for slower narration; 2000 is the ceiling
+            // derived from the official frame budget.
+            char_limit_recommended: Some(1200),
+            char_limit_max: Some(2000),
+            char_limits_by_lang: None,
+            separator: ".".into(),
+            replace_guillemets: false,
+            chunking_strategy: "Character Limit".into(),
+            force_char_limit_chunking: Some(true),
+            time_warning: None,
+            voice_cloning: Some(true),
+            needs_reference_transcript: Some(false),
+        },
+    );
+
     m
 }
 

@@ -6,6 +6,10 @@ use std::sync::Arc;
 use crate::base_plugin::BaseTTSPlugin;
 use crate::config::models;
 
+/// Re-exported so the rest of the app resolves the engine's paths the same way
+/// it does for the other sidecar engines.
+pub use crate::plugins::zonos3::plugin::{official_languages as zonos3_languages, voices as zonos3_voices, ZonosPaths};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginRegistryEntry {
     pub name: String,
@@ -43,6 +47,10 @@ pub struct EngineDefaults {
     pub chunk_min_words: Option<u32>,
     pub chunk_max_words: Option<u32>,
     pub chunk_max_chars: u32,
+    /// Hard ceiling declared by the engine's own registry entry (or by the
+    /// measurements recorded in `config/models.rs`). The UI shows it under the
+    /// Max Chars field and warns above it; it never clamps silently.
+    pub chunk_max_chars_ceiling: Option<u32>,
     pub chunk_max_chars_by_lang: HashMap<String, u32>,
     pub separator: String,
     pub replace_guillemets: bool,
@@ -142,6 +150,23 @@ impl PluginManager {
             if variant.engine_id == "audio8" {
                 let plugin =
                     crate::plugins::audio8::Audio8Plugin::new(audio8_paths.clone(), &variant.name);
+                if plugin.is_installed() {
+                    eprintln!(
+                        "[PluginManager] registering {} (model files present)",
+                        variant.name
+                    );
+                    self.plugins
+                        .insert(variant.name.clone(), Arc::new(plugin));
+                }
+            }
+        }
+
+        // ZONOS3-Mini (external process: the official native zonos3-server)
+        let zonos3_paths = ZonosPaths::from_app_data(&crate::config::paths::storage_dir());
+        for variant in &self.registry {
+            if variant.engine_id == "zonos3" {
+                let plugin =
+                    crate::plugins::zonos3::ZonosPlugin::new(zonos3_paths.clone(), &variant.name);
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
@@ -320,6 +345,45 @@ impl PluginManager {
             });
         }
 
+        for entry in &self.registry {
+            if entry.engine_id != "zonos3" {
+                continue;
+            }
+
+            let zonos_dir = crate::config::paths::models_dir().join("zonos3");
+            let backbone = zonos_dir.join("backbone-ptq.gguf").exists();
+            let decoder = zonos_dir.join("zac-keep2.gguf").exists();
+            let binary = crate::sidecars::sidecar_binary(
+                "zonos3",
+                if cfg!(windows) { "zonos3-server.exe" } else { "zonos3-server" },
+            )
+            .is_some();
+            let voices: Vec<VoiceDescriptor> = zonos3_voices()
+                .into_iter()
+                .filter(|(_, _, language, clip)| {
+                    zonos_dir.join("voices").join(language).join(clip).exists()
+                })
+                .map(|(id, name, language, _)| VoiceDescriptor {
+                    id,
+                    display_name: name,
+                    language,
+                })
+                .collect();
+
+            out.push(EngineInfo {
+                id: entry.name.clone(),
+                display_name: "ZONOS3-Mini".into(),
+                format: "GGUF".into(),
+                voice_cloning: true,
+                hardware: vec!["CUDA".into(), "Vulkan".into(), "Metal".into(), "CPU".into()],
+                license: "Apache 2.0".into(),
+                languages: zonos3_languages(),
+                installed: backbone && decoder && binary,
+                size_mb: 663 + 452 + 45,
+                voices,
+            });
+        }
+
         out
     }
 
@@ -339,6 +403,8 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
         "voxcpm2"
     } else if engine_id.starts_with("Audio8") {
         "audio8"
+    } else if engine_id.starts_with("ZONOS3") {
+        "zonos3"
     } else {
         return serde_json::Map::new();
     };
@@ -618,9 +684,27 @@ pub fn qwen_languages() -> Vec<String> {
     langs
 }
 
+/// Official voices that are present on disk, for the Configuration panel.
+pub fn zonos3_installed_voices() -> Vec<VoiceDescriptor> {
+    let voices_dir = crate::config::paths::models_dir().join("zonos3").join("voices");
+    zonos3_voices()
+        .into_iter()
+        .filter(|(_, _, language, clip)| voices_dir.join(language).join(clip).exists())
+        .map(|(id, name, language, _)| VoiceDescriptor {
+            id,
+            display_name: name,
+            language,
+        })
+        .collect()
+}
+
 pub fn defaults_for(engine_id: &str) -> EngineDefaults {
     let configs = models::tts_model_config();
     let generation = read_generation_params(engine_id);
+    let chunk_max_chars_ceiling = configs
+        .get(engine_id)
+        .and_then(|c| c.char_limit_max)
+        .map(|v| v as u32);
 
     if engine_id.starts_with("Audio8-TTS") {
         return EngineDefaults {
@@ -632,6 +716,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             // in one run out of three. Fewer, longer chunks also mean fewer
             // audible seams, so we sit at the ceiling and never above it.
             chunk_max_chars: 400,
+            chunk_max_chars_ceiling,
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
@@ -650,6 +735,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             chunk_min_words: None,
             chunk_max_words: None,
             chunk_max_chars: read_voxcpm2_char_limit(),
+            chunk_max_chars_ceiling,
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
@@ -668,6 +754,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             chunk_min_words: None,
             chunk_max_words: None,
             chunk_max_chars: read_outetts_char_limit(),
+            chunk_max_chars_ceiling,
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
@@ -680,6 +767,36 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
                 "Russian".into(), "Spanish".into(),
             ],
             voices: Vec::new(),
+            generation,
+        };
+    }
+
+    if engine_id.starts_with("ZONOS3") {
+        let config = configs.get(engine_id);
+        return EngineDefaults {
+            engine_id: engine_id.into(),
+            chunk_strategy: "Character Limit".into(),
+            chunk_min_words: None,
+            chunk_max_words: None,
+            // 1200 is our measured, conservative value; 2000 is the ceiling
+            // derived from Zyphra's official 2000-frame (~133 s) budget.
+            // Zyphra declares no character limit of its own.
+            chunk_max_chars: config
+                .and_then(|c| c.char_limit_recommended)
+                .unwrap_or(1200) as u32,
+            chunk_max_chars_ceiling: config
+                .and_then(|c| c.char_limit_max)
+                .map(|v| v as u32)
+                .or(Some(2000)),
+            chunk_max_chars_by_lang: HashMap::new(),
+            separator: ".".into(),
+            replace_guillemets: false,
+            voice_cloning: true,
+            needs_reference_transcript: false,
+            supported_languages: zonos3_languages(),
+            // Only the official voices that are actually on disk: a preset whose
+            // clip/embedding was not downloaded cannot be synthesized.
+            voices: zonos3_installed_voices(),
             generation,
         };
     }
@@ -710,6 +827,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
         chunk_min_words: None,
         chunk_max_words: None,
         chunk_max_chars,
+        chunk_max_chars_ceiling,
         chunk_max_chars_by_lang: HashMap::new(),
         separator,
         replace_guillemets,
@@ -877,6 +995,21 @@ mod audio8_registry_tests {
         let langs = audio8_languages();
         assert!(langs.iter().any(|l| l == "Italian"), "languages: {langs:?}");
         assert!(langs.len() >= 20, "expected 23 languages, got {}", langs.len());
+    }
+
+    #[test]
+    fn chunk_ceilings_are_the_ones_each_engine_was_validated_for() {
+        // The ceiling reaches the UI so the Max Chars field can warn instead of
+        // clamping silently. Values come from config/models.rs. (2026-12-02)
+        let qwen = defaults_for("Qwen3-TTS-12Hz-0.6B-CustomVoice");
+        assert_eq!(qwen.chunk_max_chars, 800);
+        assert_eq!(qwen.chunk_max_chars_ceiling, Some(1000));
+
+        let audio8 = defaults_for("Audio8-TTS-Realistic Q8_0");
+        assert_eq!(audio8.chunk_max_chars_ceiling, Some(400));
+
+        // No entry in config/models.rs means no declared ceiling.
+        assert_eq!(defaults_for("Unknown-Engine").chunk_max_chars_ceiling, None);
     }
 
     #[test]

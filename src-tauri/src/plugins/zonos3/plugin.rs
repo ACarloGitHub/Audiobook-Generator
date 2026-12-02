@@ -1,0 +1,1114 @@
+//! ZONOS3-Mini engine (Zyphra), driven through the official native server.
+//!
+//! The runtime is Zyphra's own C++/ggml `zonos3-server`, compiled from
+//! unmodified upstream sources and shipped inside the installer
+//! (`resources/zonos3/`). No Python is involved at runtime.
+//!
+//! Why the HTTP server instead of the command line tool: `zonos3-cli` accepts
+//! no sampling options (only `--max`, `--seed`, `--greedy`), so the
+//! Configuration panel could not expose the model's own parameters.
+//! `zonos3-server` accepts every official parameter per request (see
+//! `servers/api/openapi.yaml`) and keeps the model loaded across the chunks of
+//! a whole book.
+//!
+//! Facts verified on 2026-12-02 (see `engine_registry.json` → `engines.zonos3`):
+//!   * `speaker_mode` must be `embedding`: the checkpoint default (`reference`)
+//!     needs zac-encoder.gguf + ssl-teacher.gguf (5.5 GB) that we do not ship.
+//!   * The official voices ship their `.embedding.npy`, so a preset voice only
+//!     needs the server's own speaker id (`GET /v2/speakers`).
+//!   * A user reference clip is uploaded as base64 audio and encoded by
+//!     `spk-encoder.gguf`, which needs ffmpeg for mp3/ogg: we point
+//!     `ZONOS3_FFMPEG` at the bundled ffmpeg.
+//!   * The server applies the official soft limiter at -1 dBFS and writes
+//!     44.1 kHz mono WAV.
+//!   * No `gpu_guard`: measured 2.7x realtime on a Ryzen 7 5800X, so this
+//!     engine may run on the CPU (Carlo's decision, 2026-12-02).
+
+use std::collections::HashMap;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::base_plugin::{BaseTTSPlugin, EngineHandle, SynthesizeRequest};
+use crate::{chunker, merger, recovery};
+
+const ENGINE_REGISTRY_JSON: &str = include_str!("../../../engine_registry.json");
+
+/// Session id the server uses to scope uploaded speakers.
+const APP_SESSION_ID: &str = "audiobook-generator";
+/// How long we wait for the server to answer `/v2/capabilities`.
+const READY_TIMEOUT: Duration = Duration::from_secs(240);
+/// A chunk may take minutes on a slow CPU: be generous per request.
+const GENERATION_TIMEOUT: Duration = Duration::from_secs(900);
+
+fn registry() -> Value {
+    serde_json::from_str::<Value>(ENGINE_REGISTRY_JSON).unwrap_or(Value::Null)
+}
+
+fn engine_entry() -> Value {
+    registry()
+        .get("engines")
+        .and_then(|e| e.get("zonos3"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn exe_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Official language labels, in the order the upstream registry lists them.
+/// Nothing is hardcoded here: the list comes from `engine_registry.json`, which
+/// mirrors `model/src/zonos3/registries/languages.json`.
+pub fn official_languages() -> Vec<String> {
+    engine_entry()
+        .get("language_codes")
+        .and_then(|l| l.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.get("label").and_then(|l| l.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Map a UI label ("Italian") to the official request code ("it").
+///
+/// `None` means "do not send a language": the book language is unknown (the UI
+/// offers "Auto") or the label is not one Zyphra declares. The runtime rejects
+/// unknown codes with a 400, so we never forward a label we cannot map.
+pub fn language_code(label: Option<&str>) -> Option<String> {
+    let label = label?.trim();
+    if label.is_empty() || label.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    let codes = engine_entry().get("language_codes")?.as_array()?.clone();
+    codes.iter().find_map(|v| {
+        let l = v.get("label")?.as_str()?;
+        if l.eq_ignore_ascii_case(label) {
+            v.get("code").and_then(|c| c.as_str()).map(str::to_string)
+        } else {
+            None
+        }
+    })
+}
+
+/// The official voices declared by the registry: (id, display name, language,
+/// clip file name).
+pub fn voices() -> Vec<(String, String, String, String)> {
+    engine_entry()
+        .get("voices_bundle")
+        .and_then(|b| b.get("voices"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    Some((
+                        v.get("id")?.as_str()?.to_string(),
+                        v.get("display_name")?.as_str()?.to_string(),
+                        v.get("language")?.as_str()?.to_string(),
+                        v.get("clip_file")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Files the engine needs on disk (backbone + decoder + speaker encoder).
+fn registry_filenames() -> (String, String, String) {
+    let entry = engine_entry();
+    let backbone = entry
+        .pointer("/variants/0/files/0/filename_template")
+        .and_then(|v| v.as_str())
+        .unwrap_or("backbone-ptq.gguf")
+        .to_string();
+    let shared: Vec<String> = entry
+        .get("shared_files")
+        .and_then(|s| s.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|f| f.get("filename").and_then(|n| n.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let decoder = shared
+        .iter()
+        .find(|f| f.starts_with("zac-"))
+        .cloned()
+        .unwrap_or_else(|| "zac-keep2.gguf".to_string());
+    let spk = shared
+        .iter()
+        .find(|f| f.starts_with("spk-"))
+        .cloned()
+        .unwrap_or_else(|| "spk-encoder.gguf".to_string());
+    (backbone, decoder, spk)
+}
+
+#[derive(Debug, Clone)]
+pub struct ZonosPaths {
+    pub models_dir: PathBuf,
+    pub voices_dir: PathBuf,
+}
+
+impl ZonosPaths {
+    pub fn from_app_data(app_data: &Path) -> Self {
+        let models_dir = app_data.join("models").join("zonos3");
+        let voices_dir = models_dir.join("voices");
+        Self {
+            models_dir,
+            voices_dir,
+        }
+    }
+}
+
+/// One running instance of the official server.
+pub struct ServerHandle {
+    pub base_url: String,
+    token: String,
+    child: Mutex<Child>,
+    /// The backend the server announced on startup (`CUDA0 | NVIDIA ...`, `CPU | ...`).
+    device: Mutex<String>,
+}
+
+impl ServerHandle {
+    /// What the engine really runs on, as printed by the server itself.
+    pub fn device(&self) -> String {
+        self.device.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    fn agent(&self, timeout: Duration) -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .build()
+            .into()
+    }
+
+    fn get(&self, path: &str, timeout: Duration) -> Result<Value> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .agent(timeout)
+            .get(&url)
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("X-TTS-Session-ID", APP_SESSION_ID)
+            .call()
+            .with_context(|| format!("GET {path} failed"))?;
+        let status = resp.status();
+        let text = resp.into_body().read_to_string().unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("GET {path} returned {status}: {text}");
+        }
+        serde_json::from_str(&text).with_context(|| format!("GET {path}: invalid JSON"))
+    }
+
+    fn post_json(&self, path: &str, body: &Value, timeout: Duration) -> Result<Vec<u8>> {
+        let url = format!("{}{}", self.base_url, path);
+        let payload = serde_json::to_string(body)?;
+        let resp = self
+            .agent(timeout)
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("X-TTS-Session-ID", APP_SESSION_ID)
+            .send(payload.as_str())
+            .with_context(|| format!("POST {path} failed"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.into_body().read_to_string().unwrap_or_default();
+            anyhow::bail!("POST {path} returned {status}: {text}");
+        }
+        let mut buf = resp.into_body().read_to_vec().context("failed to read the response body")?;
+        Ok(std::mem::take(&mut buf))
+    }
+
+    pub fn stop(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub struct ZonosPlugin {
+    pub paths: ZonosPaths,
+    pub variant_name: String,
+    server: Mutex<Option<Arc<ServerHandle>>>,
+    /// Voice key -> server speaker id (presets by clip file, clips by path).
+    speakers: Mutex<HashMap<String, String>>,
+    current: Mutex<Option<String>>,
+}
+
+impl ZonosPlugin {
+    pub fn new(paths: ZonosPaths, variant_name: &str) -> Self {
+        Self {
+            paths,
+            variant_name: variant_name.to_string(),
+            server: Mutex::new(None),
+            speakers: Mutex::new(HashMap::new()),
+            current: Mutex::new(None),
+        }
+    }
+
+    fn find_binary(stem: &str) -> Result<PathBuf> {
+        let name = exe_name(stem);
+        crate::sidecars::sidecar_binary("zonos3", &name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{stem} not found. It ships inside the installer; reinstall the app or, for development, \
+                 place it in resources/zonos3/."
+            )
+        })
+    }
+
+    pub fn resolve_backbone(&self) -> Result<PathBuf> {
+        let (backbone, _, _) = registry_filenames();
+        let path = self.paths.models_dir.join(&backbone);
+        if path.exists() {
+            Ok(path)
+        } else {
+            anyhow::bail!(
+                "{} not found in {}. Download ZONOS3-Mini from the Models panel.",
+                backbone,
+                self.paths.models_dir.display()
+            )
+        }
+    }
+
+    fn resolve_decoder(&self) -> Result<PathBuf> {
+        let (_, decoder, _) = registry_filenames();
+        let path = self.paths.models_dir.join(&decoder);
+        if path.exists() {
+            Ok(path)
+        } else {
+            anyhow::bail!(
+                "{} not found in {}. Download ZONOS3-Mini from the Models panel.",
+                decoder,
+                self.paths.models_dir.display()
+            )
+        }
+    }
+
+    fn resolve_speaker_encoder(&self) -> Option<PathBuf> {
+        let (_, _, spk) = registry_filenames();
+        let path = self.paths.models_dir.join(&spk);
+        path.exists().then_some(path)
+    }
+
+    fn resolve_steer(&self) -> Option<PathBuf> {
+        let path = self.paths.models_dir.join("steer.gguf");
+        path.exists().then_some(path)
+    }
+
+    /// Start the official server on a free port. `device` is `auto`, `gpu` or
+    /// `cpu`; `auto` passes `--gpu`, which uses a discrete GPU, then an
+    /// integrated one, then falls back to the CPU by itself.
+    fn start_server(&self, device: &str) -> Result<Arc<ServerHandle>> {
+        let backbone = self.resolve_backbone()?;
+        let decoder = self.resolve_decoder()?;
+        let server_bin = Self::find_binary("zonos3-server")?;
+        let bin_dir = server_bin
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("cannot get the parent of zonos3-server"))?
+            .to_path_buf();
+
+        let port = free_port()?;
+        let token = format!("abg{}", std::process::id());
+        let log_path = self.paths.models_dir.join("zonos3-server.log");
+
+        let mut cmd = Command::new(&server_bin);
+        crate::utils::hide_console_window(&mut cmd);
+        cmd.arg(&backbone);
+        cmd.arg("--zac").arg(&decoder);
+        match device {
+            "cpu" => {
+                cmd.arg("--cpu");
+            }
+            _ => {
+                cmd.arg("--gpu");
+            }
+        }
+        cmd.arg("--host").arg("127.0.0.1");
+        cmd.arg("--port").arg(port.to_string());
+        if self.paths.voices_dir.exists() {
+            cmd.arg("--tts-default-voices-dir").arg(&self.paths.voices_dir);
+        }
+        if let Some(spk) = self.resolve_speaker_encoder() {
+            cmd.arg("--spk-encoder").arg(spk);
+        }
+        if let Some(steer) = self.resolve_steer() {
+            cmd.arg("--steer").arg(steer);
+        }
+
+        // The server decodes reference clips with ffmpeg: use ours.
+        let mut path_dirs = vec![bin_dir];
+        if let Some(cuda_dir) = crate::sidecars::sidecar_dir("cuda-shared") {
+            path_dirs.push(cuda_dir);
+        }
+        if let Some(ffmpeg_dir) = crate::sidecars::sidecar_dir("ffmpeg") {
+            let ffmpeg = ffmpeg_dir.join(exe_name("ffmpeg"));
+            if ffmpeg.exists() {
+                cmd.env("ZONOS3_FFMPEG", ffmpeg);
+            }
+        }
+        crate::sidecars::apply_loader_path(&mut cmd, &path_dirs);
+        cmd.env("ZONOS3_ACCESS_TOKEN", &token);
+        cmd.stdin(Stdio::null());
+        let log = std::fs::File::create(&log_path)
+            .with_context(|| format!("cannot create {}", log_path.display()))?;
+        let log_err = log.try_clone()?;
+        cmd.stdout(Stdio::from(log));
+        cmd.stderr(Stdio::from(log_err));
+
+        info!("starting zonos3-server on 127.0.0.1:{port} (device: {device})");
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn {}", server_bin.display()))?;
+        crate::job_object::assign_child(&child);
+
+        let handle = ServerHandle {
+            base_url: format!("http://127.0.0.1:{port}"),
+            token,
+            child: Mutex::new(child),
+            device: Mutex::new(String::new()),
+        };
+
+        // Wait for /v2/capabilities; a 0.66 GB backbone needs a moment.
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > READY_TIMEOUT {
+                let tail = read_log_tail(&log_path, 40);
+                handle.stop();
+                anyhow::bail!("zonos3-server did not become ready in time:\n{tail}");
+            }
+            let exited = handle
+                .child
+                .lock()
+                .map(|mut c| matches!(c.try_wait(), Ok(Some(_))))
+                .unwrap_or(false);
+            if exited {
+                let tail = read_log_tail(&log_path, 40);
+                anyhow::bail!("zonos3-server exited during startup:\n{tail}");
+            }
+            match handle.get("/v2/capabilities", Duration::from_secs(5)) {
+                Ok(_) => break,
+                Err(_) => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+        let device_line = read_backend_line(&log_path).unwrap_or_else(|| device.to_string());
+        info!("zonos3-server ready: {device_line}");
+        if let Ok(mut d) = handle.device.lock() {
+            *d = device_line;
+        }
+        Ok(Arc::new(handle))
+    }
+
+    fn ensure_server(&self, device: &str) -> Result<Arc<ServerHandle>> {
+        let mut guard = self
+            .server
+            .lock()
+            .map_err(|_| anyhow::anyhow!("zonos3 server lock poisoned"))?;
+        if let Some(handle) = guard.as_ref() {
+            return Ok(Arc::clone(handle));
+        }
+        let handle = self.start_server(device)?;
+        *guard = Some(Arc::clone(&handle));
+        Ok(handle)
+    }
+
+    pub fn stop_server(&self) {
+        if let Ok(mut guard) = self.server.lock() {
+            if let Some(handle) = guard.take() {
+                handle.stop();
+            }
+        }
+        if let Ok(mut speakers) = self.speakers.lock() {
+            speakers.clear();
+        }
+    }
+
+    /// Server speaker id for the request: an official preset voice (identified
+    /// by its clip file on disk) or a user reference clip encoded on the fly.
+    fn speaker_id(&self, handle: &ServerHandle, request: &SynthesizeRequest) -> Result<Option<String>> {
+        let key = if let Some(reference) = request.reference_audio.as_ref().filter(|p| !p.is_empty()) {
+            format!("clip:{reference}")
+        } else if let Some(voice) = request.voice.as_ref().filter(|v| !v.is_empty()) {
+            format!("preset:{voice}")
+        } else {
+            return Ok(None);
+        };
+
+        if let Some(cached) = self
+            .speakers
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&key).cloned())
+        {
+            return Ok(Some(cached));
+        }
+
+        let id = if let Some(reference) = request.reference_audio.as_ref().filter(|p| !p.is_empty()) {
+            let bytes = std::fs::read(reference)
+                .with_context(|| format!("cannot read the reference audio {reference}"))?;
+            let encoded = base64_encode(&bytes);
+            let body = json!({
+                "speaker_audio_base64": encoded,
+                "label": Path::new(reference)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("reference"),
+            });
+            let raw = handle.post_json("/v2/speakers", &body, Duration::from_secs(300))?;
+            speaker_id_from_json(&raw)?
+        } else {
+            let voice = request.voice.clone().unwrap_or_default();
+            self.preset_speaker_id(handle, &voice)?
+        };
+
+        if let Ok(mut map) = self.speakers.lock() {
+            map.insert(key, id.clone());
+        }
+        Ok(Some(id))
+    }
+
+    /// Ask the server for its own id of an official voice, matched on the clip
+    /// file name the downloader placed in the voices folder.
+    fn preset_speaker_id(&self, handle: &ServerHandle, voice: &str) -> Result<String> {
+        let declared = voices();
+        let entry = declared.iter().find(|(id, ..)| id == voice);
+        let clip_file = entry.map(|(_, _, _, clip)| clip.clone());
+        let display = entry.map(|(_, name, ..)| name.clone()).unwrap_or_else(|| voice.to_string());
+
+        let list = handle.get("/v2/speakers", Duration::from_secs(60))?;
+        let items: Vec<Value> = match &list {
+            Value::Array(arr) => arr.clone(),
+            other => other
+                .get("speakers")
+                .and_then(|s| s.as_array())
+                .cloned()
+                .unwrap_or_default(),
+        };
+        for item in &items {
+            let original = item.get("original_name").and_then(|v| v.as_str()).unwrap_or("");
+            let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let file_match = clip_file
+                .as_deref()
+                .map(|clip| original == clip || original.ends_with(clip))
+                .unwrap_or(false);
+            if file_match || label == display {
+                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    return Ok(id.to_string());
+                }
+            }
+        }
+        anyhow::bail!(
+            "the voice '{display}' is not available to the engine. Download the official voices from the \
+             Models panel, or pick another voice."
+        )
+    }
+
+    /// Read the voice-design controls the engine declares. Starts the engine
+    /// once (a few seconds) and releases it again when it was not already up.
+    pub fn voice_controls(&self, device: &str) -> Result<Value> {
+        let was_running = self
+            .server
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let handle = self.ensure_server(device)?;
+        let result = handle.get("/v2/controls", Duration::from_secs(120));
+        if !was_running {
+            self.stop_server();
+        }
+        let value = result?;
+        Ok(value.get("ui").cloned().unwrap_or(value))
+    }
+
+    /// Whether the optional voice-design bundle is on disk.
+    pub fn steer_installed(&self) -> bool {
+        self.resolve_steer().is_some()
+    }
+
+    fn build_body(&self, request: &SynthesizeRequest, speaker_id: Option<&str>) -> Value {
+        let mut body = json!({
+            "text": request.text,
+            "stream": false,
+            "format": "wav",
+            "speaker_mode": "embedding",
+        });
+        if let Some(code) = language_code(request.language.as_deref()) {
+            body["language"] = Value::String(code);
+        }
+        if let Some(id) = speaker_id {
+            body["speaker_embedding_id"] = Value::String(id.to_string());
+        }
+
+        // Every sampling/limit value comes from the registry entry, which
+        // mirrors Zyphra's own generation.json / openapi.yaml. Nothing is
+        // defaulted here: an absent key means "the runtime's own default".
+        let params = engine_entry()
+            .get("parameters")
+            .and_then(|p| p.as_object())
+            .cloned()
+            .unwrap_or_default();
+        for (name, spec) in params {
+            let Some(raw) = request.extra.get(&name) else { continue };
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let kind = spec.get("type").and_then(|t| t.as_str()).unwrap_or("string");
+            let field = spec
+                .get("api_field")
+                .and_then(|f| f.as_str())
+                .unwrap_or(name.as_str());
+            match kind {
+                "int" => {
+                    // -1 means "random" for the seed: the server wants null.
+                    if field == "seed" && raw == "-1" {
+                        body[field] = Value::Null;
+                    } else if let Ok(v) = raw.parse::<i64>() {
+                        body[field] = json!(v);
+                    } else {
+                        warn!("zonos3: ignoring '{name}' = '{raw}' (not an integer)");
+                    }
+                }
+                "float" => {
+                    if let Ok(v) = raw.parse::<f64>() {
+                        body[field] = json!(v);
+                    } else {
+                        warn!("zonos3: ignoring '{name}' = '{raw}' (not a number)");
+                    }
+                }
+                "bool" => {
+                    let v = matches!(raw.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on");
+                    body[field] = json!(v);
+                }
+                _ => {
+                    body[field] = Value::String(raw.to_string());
+                }
+            }
+        }
+        // Voice-design doses chosen in the Configuration panel, if any.
+        if let Some(raw) = request.extra.get("steer") {
+            match serde_json::from_str::<Value>(raw) {
+                Ok(value) if value.is_object() && value.as_object().map(|o| !o.is_empty()).unwrap_or(false) => {
+                    body["controls"] = value;
+                }
+                Ok(_) => {}
+                Err(e) => warn!("zonos3: ignoring malformed steer payload: {e}"),
+            }
+        }
+        body
+    }
+
+    fn generate_chunk(&self, handle: &ServerHandle, request: &SynthesizeRequest) -> Result<()> {
+        let output_path = Path::new(&request.output_path);
+        if let Some(parent) = output_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let speaker = self.speaker_id(handle, request)?;
+        let body = self.build_body(request, speaker.as_deref());
+        let bytes = handle.post_json("/v2/generate", &body, GENERATION_TIMEOUT)?;
+        if bytes.len() < 44 || &bytes[0..4] != b"RIFF" {
+            anyhow::bail!(
+                "zonos3-server returned {} bytes that are not a WAV file",
+                bytes.len()
+            );
+        }
+        std::fs::write(output_path, &bytes)
+            .with_context(|| format!("cannot write {}", output_path.display()))?;
+        if crate::audio_check::wav_duration_seconds(output_path).unwrap_or(0.0) <= 0.0 {
+            anyhow::bail!("zonos3-server wrote an empty WAV file");
+        }
+        Ok(())
+    }
+}
+
+fn free_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").context("no free TCP port for zonos3-server")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(port)
+}
+
+fn read_log_tail(path: &Path, lines: usize) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+/// The server prints `zonos3: backend = CUDA0 | NVIDIA GeForce RTX 3090`.
+/// That line is the authoritative answer to "which device is it really using".
+fn read_backend_line(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .find(|l| l.contains("backend = "))
+        .and_then(|l| l.split("backend = ").nth(1))
+        .map(|s| s.trim().to_string())
+}
+
+fn speaker_id_from_json(raw: &[u8]) -> Result<String> {
+    let value: Value = serde_json::from_slice(raw).context("invalid speaker JSON")?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("the speaker answer carried no id: {value}"))
+}
+
+/// Minimal base64 (RFC 4648) encoder: avoids pulling a new dependency for the
+/// reference-clip upload.
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Whole-book synthesis: chapters -> chunks -> server requests -> merged
+/// chapters. Mirrors the other engines (recovery state, rate guard, merge).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_book(
+    plugin: &ZonosPlugin,
+    epub_path: &Path,
+    output_dir: &Path,
+    max_words: usize,
+    max_chars: usize,
+    ffmpeg: Option<&Path>,
+    voice: Option<&str>,
+    language: Option<&str>,
+    reference_audio: Option<&str>,
+    only: Option<&[String]>,
+    extra: &HashMap<String, String>,
+    mut progress: Option<Box<dyn FnMut(&str) + Send>>,
+) -> Result<usize> {
+    if let Some(cb) = progress.as_deref_mut() {
+        cb("Reading EPUB...");
+    }
+    if ffmpeg.is_none() {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb("ffmpeg not found — chapters will be saved as WAV with the fallback merger.");
+        }
+    }
+    let chapters = crate::input::extract_chapters_from(epub_path)?;
+    let chapters: Vec<_> = match only {
+        Some(titles) if !titles.is_empty() => chapters
+            .into_iter()
+            .filter(|c| titles.iter().any(|t| t == &c.title))
+            .collect(),
+        _ => chapters,
+    };
+    if chapters.is_empty() {
+        anyhow::bail!("no chapters left after applying the chapter selection");
+    }
+    let total_chapters = chapters.len();
+
+    // Reference preflight: ZONOS3 copies the delivery of the sample.
+    if let Some(path) = reference_audio {
+        if let Some(info) = crate::audio_check::reference_info(Path::new(path)) {
+            let mut messages: Vec<String> = Vec::new();
+            if info.duration_seconds < 5.0 || info.duration_seconds > 60.0 {
+                messages.push(format!(
+                    "reference is {:.1}s: ZONOS3-Mini cloning is designed for 5-60s clips",
+                    info.duration_seconds
+                ));
+            }
+            if info.longest_silence_seconds > 1.5 {
+                messages.push(format!(
+                    "reference contains a {:.1}s pause: the model imitates the sample's delivery",
+                    info.longest_silence_seconds
+                ));
+            }
+            for message in messages {
+                warn!("[zonos3] {message}");
+                if let Some(cb) = progress.as_deref_mut() {
+                    cb(&format!("WARN: {message}"));
+                }
+            }
+        }
+    }
+
+    std::fs::create_dir_all(output_dir)?;
+    let recovery_path = output_dir.join("failed_chunks.json");
+    let mut recovery_state = recovery::RecoveryState::load(output_dir).unwrap_or_default();
+    let chunking_changed = recovery_state.reset_if_chunking_changed();
+    recovery_state.set_meta(recovery::RecoveryMeta {
+        engine_id: Some(plugin.variant_name.clone()),
+        reference_audio: reference_audio.map(|s| s.to_string()),
+        voice: voice.map(|s| s.to_string()),
+        language: language.map(|s| s.to_string()),
+        extra: extra.clone(),
+        generated_at: Some(recovery::now_stamp()),
+        chunker_version: recovery::CURRENT_CHUNKER_VERSION,
+    });
+    let _ = recovery_state.save(output_dir);
+    if chunking_changed {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb("Text extraction/chunking changed: previous chunk records were discarded, the book will be re-synthesized.");
+        }
+    }
+
+    // Start the engine once for the whole book: the model stays loaded.
+    let device = extra.get("device").map(String::as_str).unwrap_or("auto");
+    if let Some(cb) = progress.as_deref_mut() {
+        cb("Starting the ZONOS3 engine...");
+    }
+    let handle = plugin.ensure_server(device)?;
+    if let Some(cb) = progress.as_deref_mut() {
+        cb(&format!("Engine ready ({})", handle.device()));
+    }
+
+    let mut done_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut rate_guard = crate::audio_check::RateGuard::new();
+
+    for (i, chapter) in chapters.iter().enumerate() {
+        if crate::commands::is_stop_requested() {
+            if let Some(cb) = progress.as_deref_mut() {
+                cb("STOP requested — saving recovery state and exiting.");
+            }
+            break;
+        }
+        let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
+        std::fs::create_dir_all(&chapter_dir)?;
+
+        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars);
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(&format!(
+                "Chapter {}/{}: {} ({} chunks)",
+                i + 1,
+                total_chapters,
+                chapter.title,
+                chunks.len()
+            ));
+        }
+
+        let mut wavs = Vec::with_capacity(chunks.len());
+        for (j, chunk_text) in chunks.iter().enumerate() {
+            if crate::commands::is_stop_requested() {
+                if let Some(cb) = progress.as_deref_mut() {
+                    cb("STOP requested — saving recovery state and exiting.");
+                }
+                break;
+            }
+            let wav_path = chapter_dir.join(format!("chunk_{:04}.wav", j + 1));
+            if recovery_state.is_done(&chapter.title, j) && wav_path.exists() {
+                if let Some(secs) = crate::audio_check::wav_duration_seconds(&wav_path) {
+                    let _ = rate_guard.observe(chunk_text.chars().count(), secs);
+                }
+                wavs.push(wav_path);
+                continue;
+            }
+
+            let request = SynthesizeRequest {
+                text: chunk_text.clone(),
+                output_path: wav_path.to_string_lossy().to_string(),
+                reference_audio: reference_audio.map(|s| s.to_string()),
+                language: language.map(|s| s.to_string()),
+                voice: voice.map(|s| s.to_string()),
+                extra: extra.clone(),
+            };
+
+            match plugin.generate_chunk(&handle, &request) {
+                Ok(()) => {
+                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path).and_then(|secs| {
+                        rate_guard.observe(chunk_text.chars().count(), secs)
+                    });
+                    if let Some(reason) = suspicion {
+                        failed_count += 1;
+                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, chunks.len());
+                        if let Some(cb) = progress.as_deref_mut() {
+                            cb(&format!(
+                                "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
+                                j + 1,
+                                chunks.len()
+                            ));
+                        }
+                        recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
+                    } else {
+                        recovery_state.mark_done(&chapter.title, j);
+                        wavs.push(wav_path);
+                        done_count += 1;
+                    }
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    warn!("chunk {}/{} failed: {e:#}", j + 1, chunks.len());
+                    if let Some(cb) = progress.as_deref_mut() {
+                        cb(&format!(
+                            "WARN: chunk {}/{} failed: {}",
+                            j + 1,
+                            chunks.len(),
+                            e.to_string().lines().next().unwrap_or(&e.to_string())
+                        ));
+                    }
+                    recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
+                }
+            }
+        }
+
+        let chapter_failed = recovery_state
+            .failed
+            .get(&chapter.title)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if chapter_failed {
+            let n = recovery_state
+                .failed
+                .get(&chapter.title)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            if let Some(cb) = progress.as_deref_mut() {
+                cb(&format!(
+                    "Merge skipped for '{}': {n} chunk(s) failed. Retry them in Error Recovery, then use Merge All Chunks.",
+                    chapter.title
+                ));
+            }
+        } else if !wavs.is_empty() {
+            let base = crate::utils::sanitize_filename(&chapter.title);
+            match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
+                Ok(path) => {
+                    if let Some(cb) = progress.as_deref_mut() {
+                        cb(&format!(
+                            "Merged {} chunk(s) into {}",
+                            wavs.len(),
+                            path.display()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    warn!("merge failed for {}: {e:#}", chapter.title);
+                    if let Some(cb) = progress.as_deref_mut() {
+                        cb(&format!("ERROR: merge failed for {}: {}", chapter.title, e));
+                    }
+                }
+            }
+        }
+
+        let _ = std::fs::write(
+            &recovery_path,
+            serde_json::to_string_pretty(&recovery_state).unwrap_or_else(|_| "{}".to_string()),
+        );
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(&format!("Chapter {}/{} done", i + 1, total_chapters));
+        }
+    }
+
+    plugin.stop_server();
+
+    if let Some(cb) = progress.as_deref_mut() {
+        cb(&format!(
+            "Done: {done_count} chunks synthesized, {failed_count} failed across {total_chapters} chapters"
+        ));
+    }
+    Ok(done_count)
+}
+
+#[async_trait]
+impl BaseTTSPlugin for ZonosPlugin {
+    fn name(&self) -> &str {
+        &self.variant_name
+    }
+
+    fn plugin_type(&self) -> &str {
+        "external_process"
+    }
+
+    fn is_installed(&self) -> bool {
+        self.resolve_backbone().is_ok()
+            && self.resolve_decoder().is_ok()
+            && Self::find_binary("zonos3-server").is_ok()
+    }
+
+    async fn load_model(&self, model_id: &str) -> Result<EngineHandle> {
+        info!("loading ZONOS3-Mini: {}", self.variant_name);
+        if !self.is_installed() {
+            anyhow::bail!(
+                "ZONOS3-Mini is not ready: the model files or the engine binary are missing"
+            );
+        }
+        *self.current.lock().unwrap() = Some(model_id.to_string());
+        Ok(EngineHandle {
+            engine_id: self.variant_name.clone(),
+            model_id: model_id.to_string(),
+        })
+    }
+
+    async fn synthesize(&self, _handle: &EngineHandle, request: &SynthesizeRequest) -> Result<()> {
+        let device = request
+            .extra
+            .get("device")
+            .map(String::as_str)
+            .unwrap_or("auto");
+        let server = self.ensure_server(device)?;
+        self.generate_chunk(&server, request)
+    }
+
+    async fn unload(&self, _handle: &EngineHandle) -> Result<()> {
+        self.stop_server();
+        *self.current.lock().unwrap() = None;
+        info!("ZONOS3-Mini engine unloaded");
+        Ok(())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(text: &str, voice: Option<&str>, language: Option<&str>) -> SynthesizeRequest {
+        SynthesizeRequest {
+            text: text.to_string(),
+            output_path: "chunk.wav".to_string(),
+            reference_audio: None,
+            language: language.map(str::to_string),
+            voice: voice.map(str::to_string),
+            extra: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn language_labels_map_to_the_official_codes_only() {
+        assert_eq!(language_code(Some("Italian")).as_deref(), Some("it"));
+        assert_eq!(language_code(Some("italian")).as_deref(), Some("it"));
+        assert_eq!(language_code(Some("US English")).as_deref(), Some("en_us"));
+        // "Auto" means "do not send a language": the runtime rejects unknown codes.
+        assert_eq!(language_code(Some("Auto")), None);
+        assert_eq!(language_code(None), None);
+        // A label Zyphra does not declare must never reach the runtime.
+        assert_eq!(language_code(Some("Klingon")), None);
+    }
+
+    #[test]
+    fn official_languages_come_from_the_registry() {
+        let langs = official_languages();
+        assert_eq!(langs.len(), 44, "expected the 44 official codes");
+        assert!(langs.iter().any(|l| l == "Italian"));
+        assert!(!langs.iter().any(|l| l == "Auto"));
+    }
+
+    #[test]
+    fn voices_include_the_two_italian_presets() {
+        let all = voices();
+        assert_eq!(all.len(), 27);
+        let italian: Vec<&str> = all
+            .iter()
+            .filter(|(_, _, lang, _)| lang == "Italian")
+            .map(|(_, name, _, _)| name.as_str())
+            .collect();
+        assert_eq!(italian, vec!["Ginevra it F 1", "Lorenzo it M 1"]);
+    }
+
+    #[test]
+    fn body_carries_only_official_defaults_the_ui_did_not_override() {
+        let plugin = ZonosPlugin::new(ZonosPaths::from_app_data(Path::new(".")), "ZONOS3-Mini");
+        let body = plugin.build_body(&request("Ciao", Some("Ginevra_it_F_1"), Some("Italian")), Some("spk_1"));
+        // Official request shape.
+        assert_eq!(body["stream"], json!(false));
+        assert_eq!(body["format"], json!("wav"));
+        assert_eq!(body["speaker_mode"], json!("embedding"));
+        assert_eq!(body["language"], json!("it"));
+        assert_eq!(body["speaker_embedding_id"], json!("spk_1"));
+        // No sampling value is invented client-side: the runtime defaults apply.
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("topk").is_none());
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn body_forwards_ui_overrides_with_the_official_field_names() {
+        let plugin = ZonosPlugin::new(ZonosPaths::from_app_data(Path::new(".")), "ZONOS3-Mini");
+        let mut req = request("Ciao", None, Some("Italian"));
+        req.extra.insert("temperature".into(), "1.1".into());
+        req.extra.insert("topk".into(), "40".into());
+        req.extra.insert("repetition_penalty".into(), "2.0".into());
+        req.extra.insert("max_tokens".into(), "600".into());
+        req.extra.insert("text_normalization".into(), "false".into());
+        let body = plugin.build_body(&req, None);
+        assert_eq!(body["temperature"], json!(1.1));
+        assert_eq!(body["topk"], json!(40));
+        assert_eq!(body["repetition_penalty"], json!(2.0));
+        assert_eq!(body["max_tokens"], json!(600));
+        assert_eq!(body["text_normalization"], json!(false));
+    }
+
+    #[test]
+    fn seed_minus_one_means_random_and_travels_as_null() {
+        let plugin = ZonosPlugin::new(ZonosPaths::from_app_data(Path::new(".")), "ZONOS3-Mini");
+        let mut req = request("Ciao", None, None);
+        req.extra.insert("seed".into(), "-1".into());
+        let body = plugin.build_body(&req, None);
+        assert!(body["seed"].is_null());
+        // Without the override the key is absent, so the server draws a seed.
+        let body = plugin.build_body(&request("Ciao", None, None), None);
+        assert!(body.get("seed").is_none());
+    }
+
+    #[test]
+    fn steer_doses_travel_as_the_controls_object() {
+        let plugin = ZonosPlugin::new(ZonosPaths::from_app_data(Path::new(".")), "ZONOS3-Mini");
+        let mut req = request("Ciao", None, None);
+        req.extra
+            .insert("steer".into(), "{\"identity.gender\":2,\"delivery.tempo\":-1}".into());
+        let body = plugin.build_body(&req, None);
+        assert_eq!(body["controls"]["identity.gender"], json!(2));
+        assert_eq!(body["controls"]["delivery.tempo"], json!(-1));
+
+        // An empty or malformed payload must not reach the runtime.
+        let mut empty = request("Ciao", None, None);
+        empty.extra.insert("steer".into(), "{}".into());
+        assert!(plugin.build_body(&empty, None).get("controls").is_none());
+        let mut broken = request("Ciao", None, None);
+        broken.extra.insert("steer".into(), "not json".into());
+        assert!(plugin.build_body(&broken, None).get("controls").is_none());
+    }
+
+    #[test]
+    fn base64_matches_the_reference_implementation() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+}
