@@ -45,19 +45,24 @@ reqwest = { version = "0.12", features = ["stream", "blocking", "json"] }
 flate2 = "1"
 tar = "0.4"
 # ORT CUDA / cuDNN support is enabled at runtime by placing the
-# vendored DLLs next to the binary. The Kokoro engine searches for
-# them on PATH (which we prepend in the engine's load()).
-ort = { version = "2.0.0-rc.12" }
+# vendored DLLs next to the binary.
+#
+# The `cuda` feature is requested here directly. Until v0.7.0 it came
+# transitively from the retired `kokoro-en` crate, which pinned ort's API and
+# blocked the update to 2.0.0-rc.15: the ort-sys 2.0.0-rc.12 build script then
+# started failing on the GitHub runners (dynamic_link.rs, "The system cannot
+# find the path specified") and the whole release could not be built.
+ort = "2.0.0-rc.15"
 ndarray = "0.16"
 ureq = "3"
 
-# Kokoro TTS (retired engine): no source file references `kokoro_en`
-# anymore, but keeping the crate on Windows/Linux preserves the `cuda`
-# and `coreml` feature set of `ort` used by the OuteTTS DAC decoder.
-# It is excluded on macOS because `ort` provides no CUDA (cu12)
-# prebuilt binaries for Apple targets, which breaks the build.
+# ort provides no CUDA (cu12) prebuilt binaries for Apple targets, so macOS
+# uses its own provider set (CoreML) and no CUDA feature.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-kokoro-en = { version = "0.1", default-features = false }
+ort = { version = "2.0.0-rc.15", features = ["cuda"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "2.0.0-rc.15", features = ["coreml"] }
 
 [profile.release]
 panic = "abort"

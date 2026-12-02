@@ -365,7 +365,8 @@ impl OuteTTSPlugin {
             anyhow::bail!("no codec tokens to decode");
         }
 
-        let mut session = Session::builder()?
+        let environment = ort_environment()?;
+        let mut session = Session::builder(environment)?
             .commit_from_file(onnx_path)
             .with_context(|| format!("failed to load DAC ONNX: {}", onnx_path.display()))?;
 
@@ -601,6 +602,30 @@ impl OuteTTSPlugin {
 
         Ok(())
     }
+}
+
+/// ONNX Runtime environment, built once per process.
+///
+/// ort 2.0.0-rc.15 requires an explicit environment for every session, and
+/// the runtime allows exactly one per process, so it is created here behind a
+/// lock and reused. No execution provider is forced: ONNX Runtime keeps its
+/// own selection policy, as it did before the update.
+fn ort_environment() -> Result<&'static ort::environment::Environment> {
+    static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(environment) = ENV.get() {
+        return Ok(environment);
+    }
+    let _guard = INIT.lock().map_err(|_| anyhow::anyhow!("ORT init lock poisoned"))?;
+    if let Some(environment) = ENV.get() {
+        return Ok(environment);
+    }
+    let environment = ort::init()
+        .build()
+        .map_err(|e| anyhow::anyhow!("cannot initialise ONNX Runtime: {e}"))?;
+    let _ = ENV.set(environment);
+    ENV.get()
+        .ok_or_else(|| anyhow::anyhow!("ONNX Runtime environment unavailable"))
 }
 
 fn apply_fade_in_place(samples: &mut Vec<f32>, is_first: bool, is_last: bool) {
