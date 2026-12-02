@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { escapeHtml, ts, pickOutputDir, collectParamExtras, effectiveLanguage } from "./helpers";
+import { escapeHtml, ts, pickOutputDir, collectParamExtras, effectiveLanguage, effectiveVoiceId, effectiveReferenceAudio } from "./helpers";
 import { renderEngineStrip } from "./engine-strip";
 import { state } from "./state";
 import type { BookInfo, EngineStatus } from "./types";
@@ -182,7 +182,7 @@ export function attachGenerateListeners(
 
         await invoke("start_generation", {
           engineId: state.selectedEngineId,
-          voice: state.selectedVoiceId || null,
+          voice: effectiveVoiceId(),
           language: effectiveLanguage(),
           speed: state.speed,
           epubPath: state.epubPath,
@@ -192,10 +192,7 @@ export function attachGenerateListeners(
           extra,
           onlyChapters: Array.from(state.selectedChapters),
           deleteIntermediateChunks: state.deleteIntermediateChunks,
-          referenceAudio:
-            state.selectedEngineId.startsWith("VoxCPM2") && state.voxMode === "design"
-              ? null
-              : state.referenceWavPath,
+          referenceAudio: effectiveReferenceAudio(),
         });
       } catch (e) {
         pushProgress(`[${ts()}] [ERROR] ${e}\n`);

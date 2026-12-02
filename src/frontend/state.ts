@@ -11,6 +11,8 @@ export interface AppState {
   chunkMinWords: number;
   chunkMaxWords: number;
   chunkMaxChars: number;
+  /** Engine's declared ceiling for Max Chars (null when the engine declares none). */
+  chunkMaxCharsCeiling: number | null;
   chunkMaxCharsByLang: Record<string, number>;
   speed: number;
   referenceWavPath: string | null;
@@ -34,6 +36,13 @@ export interface AppState {
   voxMode: "design" | "clone" | "ultimate";
   voxVoiceDescription: string;
   engineGeneration: Record<string, GenerationParam>;
+  // ZONOS3-Mini: device choice, whether the recording of the user is used
+  // instead of an official voice, and the optional voice-design controls.
+  zonosDevice: "auto" | "gpu" | "cpu";
+  zonosUseReference: boolean;
+  zonosSteerInstalled: boolean;
+  zonosControls: import("./types").ZonosControlsUI | null;
+  zonosSteer: Record<string, number>;
   // User-edited advanced parameter values, keyed by input id
   // (e.g. "vox-temperature"). Persisted across panel switches; without
   // this, edits were stored on the DOM element and lost on re-render.
@@ -53,6 +62,7 @@ export const state: AppState = {
   chunkMinWords: 100,
   chunkMaxWords: 500,
   chunkMaxChars: 800,
+  chunkMaxCharsCeiling: null,
   chunkMaxCharsByLang: {},
   speed: 1.0,
   referenceWavPath: null,
@@ -75,6 +85,11 @@ export const state: AppState = {
   voxMode: "design",
   voxVoiceDescription: "A calm middle-aged male narrator with a deep voice",
   engineGeneration: {},
+  zonosDevice: "auto",
+  zonosUseReference: false,
+  zonosSteerInstalled: false,
+  zonosControls: null,
+  zonosSteer: {},
   engineParamOverrides: {},
   progressLog: "",
   generationRunning: false,

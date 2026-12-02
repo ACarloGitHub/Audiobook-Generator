@@ -56,6 +56,7 @@ export interface EngineDefaults {
   chunk_min_words: number | null;
   chunk_max_words: number | null;
   chunk_max_chars: number;
+  chunk_max_chars_ceiling?: number | null;
   chunk_max_chars_by_lang: Record<string, number>;
   separator: string;
   replace_guillemets: boolean;
@@ -156,4 +157,30 @@ export interface ModelListEntry {
   dest: string;
   supported: boolean;
   note: string | null;
+}
+
+/** One delivery control declared by the ZONOS3-Mini voice-design bundle. */
+export interface ZonosControl {
+  id: string;
+  group: string;
+  label: string;
+  type: "bipolar" | "unipolar";
+  poles?: string[];
+  range?: [number, number];
+  safe?: [number, number];
+  spannable?: boolean;
+}
+
+export interface ZonosControlGroup {
+  id: string;
+  label: string;
+  hue?: string;
+}
+
+/** `ui` block of GET /v2/controls, shown verbatim (labels in English). */
+export interface ZonosControlsUI {
+  groups: ZonosControlGroup[];
+  controls: ZonosControl[];
+  accents?: unknown[];
+  presets?: unknown[];
 }

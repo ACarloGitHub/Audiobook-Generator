@@ -42,9 +42,46 @@ export function renderEpub(): string {
         <label class="field-label">Max Chars</label>
         <input type="number" class="num-input" id="max-chars" min="100" step="50" value="${state.chunkMaxChars}" />
         <p class="field-help">Max value auto-loaded from the selected engine on Configuration. Override manually if needed.</p>
+        ${renderCharCeilingHelp()}
       </div>
     </div>
   `;
+}
+
+function renderCharCeilingHelp(): string {
+    const { text, color, hidden } = charCeilingHelp();
+    return `<p id="char-ceiling-help" class="field-help${hidden ? " hidden" : ""}" style="color:${color}">${text}</p>`;
+}
+
+/**
+ * Text and colour of the hint under Max Chars: it names the ceiling the engine
+ * is validated for, and turns into a warning (never a silent clamp) when the
+ * user types a bigger number by hand.
+ */
+function charCeilingHelp(): { text: string; color: string; hidden: boolean } {
+    const ceiling = state.chunkMaxCharsCeiling;
+    if (!ceiling) return { text: "", color: "inherit", hidden: true };
+    const over = state.chunkMaxChars > ceiling;
+    return over
+        ? {
+              text: `Above the ${ceiling} characters this engine is validated for: chunks may be cut mid-sentence.`,
+              color: "var(--warn)",
+              hidden: false,
+          }
+        : {
+              text: `This engine is validated up to ${ceiling} characters per chunk.`,
+              color: "inherit",
+              hidden: false,
+          };
+}
+
+function refreshCharCeilingHelp(): void {
+    const el = document.getElementById("char-ceiling-help");
+    if (!el) return;
+    const { text, color, hidden } = charCeilingHelp();
+    el.textContent = text;
+    el.style.color = color;
+    el.classList.toggle("hidden", hidden);
 }
 
 export function attachEpubListeners(render: () => void, onEpubLoaded: (info: BookInfo) => void): void {
@@ -93,5 +130,8 @@ export function attachEpubListeners(render: () => void, onEpubLoaded: (info: Boo
   const maxW = document.getElementById("max-words") as HTMLInputElement | null;
   if (maxW) maxW.addEventListener("input", () => (state.chunkMaxWords = Number(maxW.value)));
   const maxC = document.getElementById("max-chars") as HTMLInputElement | null;
-  if (maxC) maxC.addEventListener("input", () => (state.chunkMaxChars = Number(maxC.value)));
+  if (maxC) maxC.addEventListener("input", () => {
+    state.chunkMaxChars = Number(maxC.value);
+    refreshCharCeilingHelp();
+  });
 }

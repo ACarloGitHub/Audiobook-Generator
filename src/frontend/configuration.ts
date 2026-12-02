@@ -29,10 +29,12 @@ export function renderConfiguration(status: EngineStatus): string {
     const isOute = state.selectedEngineId.startsWith("OuteTTS");
     const isVox = state.selectedEngineId.startsWith("VoxCPM2");
     const isAudio8 = state.selectedEngineId.startsWith("Audio8");
+    const isZonos = state.selectedEngineId.startsWith("ZONOS3");
     const qwenControls = isQwen ? renderQwenControls() : "";
     const outeControls = isOute ? renderOuteControls() : "";
     const voxControls = isVox ? renderVoxControls() : "";
     const audio8Controls = isAudio8 ? renderAudio8Controls() : "";
+    const zonosControls = isZonos ? renderZonosControls() : "";
 
     return `
     ${renderEngineStrip(status)}
@@ -49,6 +51,7 @@ export function renderConfiguration(status: EngineStatus): string {
       ${outeControls}
       ${voxControls}
       ${audio8Controls}
+      ${zonosControls}
     </div>
   `;
 }
@@ -117,6 +120,34 @@ function languageOptions(): string[] {
         : ["Auto", "Chinese", "English", "German", "Italian", "Portuguese", "Spanish", "Japanese", "Korean", "French", "Russian"];
     if (!base.includes("Auto")) base.unshift("Auto");
     return base;
+}
+
+/**
+ * Number field without an invented range: used for the parameters Zyphra
+ * publishes a default for but no minimum/maximum. A slider here would mean
+ * inventing bounds the model does not declare.
+ */
+function paramNumber(id: string, label: string, regKey: string): string {
+    const p = state.engineGeneration[regKey];
+    const value = state.engineParamOverrides[id] ?? genDefault(regKey);
+    const desc = p?.description ? `<p class="param-desc">${escapeHtml(p.description)}</p>` : "";
+    const step = p?.type === "float" ? "0.01" : "1";
+    return `
+      <div class="field-row">
+        <label class="field-label">${label}</label>
+        <input type="number" class="num-input" id="${id}" step="${step}" value="${value}" />
+        ${desc}
+      </div>
+    `;
+}
+
+/** Slider when the engine declares a range, plain number field otherwise. */
+function paramAuto(id: string, label: string, regKey: string): string {
+    const p = state.engineGeneration[regKey];
+    if (p?.min === undefined || p?.max === undefined) {
+        return paramNumber(id, label, regKey);
+    }
+    return paramSlider(id, label, regKey);
 }
 
 function renderLanguageSelect(id: string, label: string, help?: string): string {
@@ -369,6 +400,155 @@ function renderVoxControls(): string {
 // and its exact transcript are both mandatory: the runtime refuses to start
 // with a reference and no transcript, and without a reference the model invents
 // a different voice on every call.
+// ZONOS3-Mini (Zyphra): one mode (voice clone). The language is a first-class
+// request field upstream, the voice comes from the official presets or from a
+// recording of your own, and the optional voice-design bundle adds 25 controls
+// whose labels are shown exactly as the runtime declares them.
+function renderZonosControls(): string {
+    const voices = state.engineVoices;
+    const useReference = state.zonosUseReference || voices.length === 0;
+    const voiceRows = voices
+        .map(
+            (v) =>
+                `<option value="${escapeHtml(v.id)}" ${!useReference && state.selectedVoiceId === v.id ? "selected" : ""}>${escapeHtml(v.display_name)} — native: ${escapeHtml(v.language)}</option>`,
+        )
+        .join("");
+    const deviceLabels: Record<string, string> = {
+        auto: "Automatic (GPU when available, otherwise CPU)",
+        gpu: "GPU only",
+        cpu: "CPU only",
+    };
+    const deviceOptions = ["auto", "gpu", "cpu"]
+        .map((d) => `<option value="${d}" ${state.zonosDevice === d ? "selected" : ""}>${deviceLabels[d]}</option>`)
+        .join("");
+
+    return `
+      <p class="field-help">
+        ZONOS3-Mini by Zyphra: 44 languages, voice cloning from a 5-60 s recording, 44.1 kHz output.
+        Runs on a GPU or, more slowly, on the CPU. Zyphra declares no character limit: the engine budget is
+        2000 frames (~133 s of audio) per request.
+      </p>
+      ${renderLanguageSelect(
+          "zonos-language-select",
+          "Language",
+          "A first-class field of this engine: it drives text normalization and the pronunciation lexicon. The codes come from Zyphra's official language registry, and the book language preselects them.",
+      )}
+      <div class="field-row">
+        <label class="field-label">Voice</label>
+        <select class="select" id="zonos-voice-select">
+          ${voiceRows}
+          <option value="" ${useReference ? "selected" : ""}>My own reference recording</option>
+        </select>
+        <p class="field-help">${
+            voices.length > 0
+                ? "Official voices are downloaded from the Models panel (\"ZONOS3-Mini voices\")."
+                : "No official voice downloaded yet: get them in the Models panel, or use a recording of your own."
+        }</p>
+        ${!useReference ? "" : `
+          <button class="btn-secondary" id="pick-reference-wav-btn">${state.referenceWavPath ? escapeHtml(state.referenceWavPath) : "Click to select a WAV file"}</button>
+          <p class="param-desc">
+            A clean single-speaker recording of 5-60 s of continuous speech. The model copies the delivery of the
+            sample, so avoid long pauses. The recording can be mp3, wav or ogg: the bundled ffmpeg converts it.
+          </p>
+          ${renderReferenceInfo(undefined, 60)}
+        `}
+      </div>
+      <div class="field-row">
+        <label class="field-label">Device</label>
+        <select class="select" id="zonos-device-select">${deviceOptions}</select>
+        <p class="field-help">The panel reports the device the engine actually uses once it starts. Measured on an RTX 3090: 13.6x real time; on a Ryzen 7 5800X: 2.7x real time.</p>
+      </div>
+      <details class="accordion">
+        <summary>Advanced Settings</summary>
+        ${paramAuto("zonos-temperature", "Temperature", "temperature")}
+        ${paramAuto("zonos-topk", "Top-K", "topk")}
+        ${paramAuto("zonos-top-p", "Top-P", "top_p")}
+        ${paramAuto("zonos-min-p", "Min-P", "min_p")}
+        ${paramAuto("zonos-repetition-penalty", "Repetition Penalty", "repetition_penalty")}
+        ${paramAuto("zonos-repetition-window", "Repetition Window (frames)", "repetition_window")}
+        ${paramAuto("zonos-repetition-codebooks", "Repetition Codebooks", "repetition_codebooks")}
+        ${paramAuto("zonos-max-tokens", "Max Frames (15 frames = 1 s)", "max_tokens")}
+        ${paramAuto("zonos-silence-prefill", "Silence Frames Before Speech", "silence_prefill_frames")}
+        ${paramAuto("zonos-headroom-db", "Output Attenuation (dB)", "headroom_db")}
+        ${paramAuto("zonos-seed", "Seed (-1 = random)", "seed")}
+        ${paramCheckbox("zonos-text-norm", "Text Normalization (numbers, dates, abbreviations)", "text_normalization")}
+        <p class="field-help">Every value above is Zyphra's own: defaults, ranges and descriptions come from generation.json and the request schema. Where no range is declared, the field is a free number on purpose.</p>
+      </details>
+      ${renderZonosVoiceDesign()}
+    `;
+}
+
+/** The optional voice-design bundle (steer.gguf), rendered from the runtime. */
+function renderZonosVoiceDesign(): string {
+    if (!state.zonosSteerInstalled) {
+        return `
+        <div class="field-row">
+          <label class="field-label">Voice Design</label>
+          <p class="field-help">
+            Not available yet: download "ZONOS3-Mini voice design" in the Models panel (205 KB) to unlock the
+            engine's own controls — gender, age, pitch, intonation, texture, room, delivery and mood.
+          </p>
+        </div>`;
+    }
+    if (!state.zonosControls) {
+        return `
+        <div class="field-row">
+          <label class="field-label">Voice Design</label>
+          <button class="btn-secondary" id="zonos-load-controls-btn">Load voice-design controls</button>
+          <p class="field-help">
+            Reads the controls from the engine. This starts ZONOS3-Mini once (a few seconds) to ask it which
+            controls its bundle declares, then releases it again.
+          </p>
+        </div>`;
+    }
+    const ui = state.zonosControls;
+    const groups = (ui.groups ?? [])
+        .map((group) => {
+            const rows = (ui.controls ?? []).filter((c) => c.group === group.id);
+            if (rows.length === 0) return "";
+            const sliders = rows.map((c) => renderZonosControl(c)).join("");
+            return `
+            <details class="accordion" open>
+              <summary>${escapeHtml(group.label)}</summary>
+              ${sliders}
+            </details>`;
+        })
+        .join("");
+    return `
+      <div class="field-row">
+        <label class="field-label">Voice Design</label>
+        <p class="field-help">
+          The engine's own delivery controls. Leave everything at 0 for the plain cloned voice; each value
+          moves the voice in the direction named by the labels. The range in brackets is the safe range the
+          bundle declares.
+        </p>
+        <button class="btn-secondary" id="zonos-clear-controls-btn">Reset all to 0</button>
+      </div>
+      ${groups}`;
+}
+
+function renderZonosControl(c: import("./types").ZonosControl): string {
+    const [min, max] = c.range ?? [0, 4];
+    const safe = c.safe ? ` (safe ${c.safe[0]}..${c.safe[1]})` : "";
+    const value = state.zonosSteer[c.id] ?? 0;
+    const poles = c.poles ? ` — ${polesLabel(c.poles)}` : "";
+    return `
+      <div class="field-row param-row">
+        <div class="param-head">
+          <label class="field-label">${escapeHtml(c.label)}${escapeHtml(poles)}</label>
+          <span class="param-range">min ${min} · max ${max}${escapeHtml(safe)}</span>
+        </div>
+        <div class="param-controls">
+          <input type="range" class="param-slider" id="zonos-steer-${escapeHtml(c.id)}-range" min="${min}" max="${max}" step="1" value="${value}" />
+          <input type="number" class="num-input param-num" id="zonos-steer-${escapeHtml(c.id)}" min="${min}" max="${max}" step="1" value="${value}" />
+        </div>
+      </div>`;
+}
+
+function polesLabel(poles: string[]): string {
+    return poles.length >= 2 ? `${poles[0]} ↔ ${poles[1]}` : poles.join(" ↔ ");
+}
+
 function renderAudio8Controls(): string {
     return `
       <p class="field-help">Audio8-TTS-Realistic auto-detects the language from the input text (23 languages) and copies the pace of the reference voice. Output is 44.1 kHz.</p>
@@ -411,6 +591,7 @@ export async function applyEngineDefaults(engineId: string): Promise<void> {
         const d = await invoke<EngineDefaults>("engine_defaults", { engineId });
         state.chunkStrategy = d.chunk_strategy as "Word Count Approx" | "Character Limit";
         state.chunkMaxChars = d.chunk_max_chars;
+        state.chunkMaxCharsCeiling = d.chunk_max_chars_ceiling ?? null;
         state.chunkMaxCharsByLang = d.chunk_max_chars_by_lang ?? {};
         if (d.chunk_min_words !== null) state.chunkMinWords = d.chunk_min_words;
         if (d.chunk_max_words !== null) state.chunkMaxWords = d.chunk_max_words;
@@ -423,6 +604,24 @@ export async function applyEngineDefaults(engineId: string): Promise<void> {
 
         if (d.voices.length > 0 && !state.selectedVoiceId) {
             state.selectedVoiceId = d.voices[0].id;
+        }
+
+        // ZONOS3-Mini: the official voices are an optional download, so the
+        // panel starts on "my own recording" until one is on disk; the
+        // voice-design bundle is reported by the backend (it is a file).
+        if (engineId.startsWith("ZONOS3")) {
+            if (d.voices.length === 0) {
+                state.zonosUseReference = true;
+                state.selectedVoiceId = "";
+            } else {
+                state.zonosUseReference = false;
+                if (!d.voices.some((v) => v.id === state.selectedVoiceId)) {
+                    state.selectedVoiceId = d.voices[0].id;
+                }
+            }
+            state.zonosControls = null; // re-read on demand, never cached across engines
+            state.zonosSteer = {};
+            state.zonosSteerInstalled = await invoke<boolean>("zonos_steer_installed").catch(() => false);
         }
 
         // Pre-fill a calm-narration instruct for Qwen CustomVoice when the
@@ -459,7 +658,7 @@ export function attachConfigurationListeners(render: () => void): void {
         });
     }
 
-    for (const id of ["qwen-language-select", "audio8-language-select"]) {
+    for (const id of ["qwen-language-select", "audio8-language-select", "zonos-language-select"]) {
         const langSelect = document.getElementById(id) as HTMLSelectElement | null;
         if (langSelect) {
             langSelect.addEventListener("change", () => {
@@ -513,7 +712,10 @@ export function attachConfigurationListeners(render: () => void): void {
         "qwen-sub-temp", "qwen-sub-top-k", "qwen-sub-top-p", "qwen-codec-chunk-dur", "qwen-codec-left-dur",
         "oute-temperature", "oute-top-k", "oute-top-p", "oute-min-p", "oute-rep-pen", "oute-repeat-last-n",
         "oute-max-tokens", "oute-seed",
-        "vox-temperature", "vox-cfg", "vox-timesteps", "vox-steps", "vox-seed"];
+        "vox-temperature", "vox-cfg", "vox-timesteps", "vox-steps", "vox-seed",
+        "zonos-temperature", "zonos-topk", "zonos-top-p", "zonos-min-p",
+        "zonos-repetition-penalty", "zonos-repetition-window", "zonos-repetition-codebooks",
+        "zonos-max-tokens", "zonos-silence-prefill", "zonos-headroom-db", "zonos-seed"];
     for (const id of advIds) {
         const el = document.getElementById(id) as HTMLInputElement | null;
         if (!el) continue;
@@ -612,13 +814,101 @@ export function attachConfigurationListeners(render: () => void): void {
 
     // Boolean engine flags: persisted like the numeric overrides so a panel
     // switch does not silently disable them.
-    for (const id of ["qwen-greedy", "qwen-no-fa", "qwen-clamp-fp16"]) {
+    for (const id of ["qwen-greedy", "qwen-no-fa", "qwen-clamp-fp16", "zonos-text-norm"]) {
         const el = document.getElementById(id) as HTMLInputElement | null;
         if (!el) continue;
         const saved = state.engineParamOverrides[id];
         if (saved !== undefined) el.checked = saved === "true";
         el.addEventListener("change", () => {
             state.engineParamOverrides[id] = el.checked ? "true" : "false";
+        });
+    }
+
+    // ---- ZONOS3-Mini: voice choice, device, voice-design controls ----
+    const zonosVoiceSelect = document.getElementById("zonos-voice-select") as HTMLSelectElement | null;
+    if (zonosVoiceSelect) {
+        zonosVoiceSelect.addEventListener("change", () => {
+            const value = zonosVoiceSelect.value;
+            state.zonosUseReference = value === "";
+            if (value) state.selectedVoiceId = value;
+            render();
+        });
+    }
+
+    const zonosDeviceSelect = document.getElementById("zonos-device-select") as HTMLSelectElement | null;
+    if (zonosDeviceSelect) {
+        zonosDeviceSelect.addEventListener("change", () => {
+            const value = zonosDeviceSelect.value;
+            state.zonosDevice = value === "gpu" || value === "cpu" ? value : "auto";
+        });
+    }
+
+    // The key that keeps the slider and the number field in step, for both the
+    // advanced parameters and the voice-design controls (state.zonosSteer
+    // instead of the engine-wide override map).
+    const wireSlider = (
+        id: string,
+        store: (value: string) => void,
+    ): void => {
+        const el = document.getElementById(id) as HTMLInputElement | null;
+        if (!el) return;
+        const slider = document.getElementById(`${id}-range`) as HTMLInputElement | null;
+        const clamp = (raw: string): string => {
+            const n = parseFloat(raw);
+            if (Number.isNaN(n)) return raw;
+            const min = el.min !== "" ? parseFloat(el.min) : -Infinity;
+            const max = el.max !== "" ? parseFloat(el.max) : Infinity;
+            return String(Math.min(max, Math.max(min, n)));
+        };
+        el.addEventListener("input", () => {
+            const v = clamp(el.value);
+            if (v !== el.value) el.value = v;
+            if (slider) slider.value = v;
+            store(v);
+        });
+        if (slider) {
+            slider.addEventListener("input", () => {
+                el.value = slider.value;
+                store(slider.value);
+            });
+        }
+    };
+
+    for (const control of state.zonosControls?.controls ?? []) {
+        wireSlider(`zonos-steer-${control.id}`, (value) => {
+            const n = Number(value);
+            if (Number.isNaN(n) || n === 0) {
+                delete state.zonosSteer[control.id];
+            } else {
+                state.zonosSteer[control.id] = n;
+            }
+        });
+    }
+
+    const loadControlsBtn = document.getElementById("zonos-load-controls-btn");
+    if (loadControlsBtn) {
+        loadControlsBtn.addEventListener("click", async () => {
+            const label = loadControlsBtn.textContent;
+            loadControlsBtn.textContent = "Loading controls...";
+            try {
+                const ui = await invoke<import("./types").ZonosControlsUI>("zonos_voice_controls", {
+                    engineId: state.selectedEngineId,
+                    device: state.zonosDevice,
+                });
+                state.zonosControls = ui;
+            } catch (e) {
+                alert(`Could not read the voice-design controls: ${e}`);
+                loadControlsBtn.textContent = label;
+            }
+            render();
+        });
+    }
+
+    const clearControlsBtn = document.getElementById("zonos-clear-controls-btn");
+    if (clearControlsBtn) {
+        clearControlsBtn.addEventListener("click", () => {
+            state.zonosSteer = {};
+            render();
         });
     }
 

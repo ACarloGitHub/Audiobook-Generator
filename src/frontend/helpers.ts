@@ -95,6 +95,29 @@ export function effectiveLanguage(): string | null {
   return selected;
 }
 
+// Voice actually sent to the engine. ZONOS3-Mini offers both official presets
+// and a recording of your own: when the recording is chosen, no preset name may
+// travel with it, or the engine would clone the wrong one.
+export function effectiveVoiceId(): string | null {
+  if (state.selectedEngineId.startsWith("ZONOS3") && state.zonosUseReference) {
+    return null;
+  }
+  return state.selectedVoiceId || null;
+}
+
+// Reference recording actually sent to the engine: never for VoxCPM2 voice
+// design (it invents the voice) and never for ZONOS3-Mini when a preset voice
+// is selected instead.
+export function effectiveReferenceAudio(): string | null {
+  if (state.selectedEngineId.startsWith("VoxCPM2") && state.voxMode === "design") {
+    return null;
+  }
+  if (state.selectedEngineId.startsWith("ZONOS3") && !state.zonosUseReference) {
+    return null;
+  }
+  return state.referenceWavPath;
+}
+
 // Build the `extra` parameter map for the selected engine from the shared
 // paramValue resolver. Used by Demo, Test and Generate so all three send
 // exactly the same values the user sees in Configuration.
@@ -142,6 +165,28 @@ export function collectParamExtras(): Record<string, string> {
     }
     const ctx = state.engineGeneration["ctx_size"]?.default;
     if (ctx !== undefined && ctx !== null) extra["ctx_size"] = String(ctx);
+  } else if (state.selectedEngineId.startsWith("ZONOS3")) {
+    // Every sampling value travels with the official request field name.
+    put("zonos-temperature", "temperature", "temperature");
+    put("zonos-topk", "topk", "topk");
+    put("zonos-top-p", "top_p", "top_p");
+    put("zonos-min-p", "min_p", "min_p");
+    put("zonos-repetition-penalty", "repetition_penalty", "repetition_penalty");
+    put("zonos-repetition-window", "repetition_window", "repetition_window");
+    put("zonos-repetition-codebooks", "repetition_codebooks", "repetition_codebooks");
+    put("zonos-max-tokens", "max_tokens", "max_tokens");
+    put("zonos-silence-prefill", "silence_prefill_frames", "silence_prefill_frames");
+    put("zonos-headroom-db", "headroom_db", "headroom_db");
+    put("zonos-seed", "seed");
+    const textNorm = document.getElementById("zonos-text-norm") as HTMLInputElement | null;
+    if (textNorm) extra["text_normalization"] = textNorm.checked ? "true" : "false";
+    extra["device"] = state.zonosDevice;
+    // Voice-design doses: only what the user actually moved.
+    const steer: Record<string, number> = {};
+    for (const [id, value] of Object.entries(state.zonosSteer)) {
+      if (value) steer[id] = value;
+    }
+    if (Object.keys(steer).length > 0) extra["steer"] = JSON.stringify(steer);
   } else if (state.selectedEngineId.startsWith("Audio8")) {
     // Reference + transcript are both mandatory for this engine.
     const refText = paramValue("audio8-ref-text") || state.referenceTranscript?.trim();

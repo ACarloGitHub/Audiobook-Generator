@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { escapeHtml, ts, appendLog, setLog, collectParamExtras, effectiveLanguage } from "./helpers";
+import { escapeHtml, ts, appendLog, setLog, collectParamExtras, effectiveLanguage, effectiveVoiceId, effectiveReferenceAudio } from "./helpers";
 import { state } from "./state";
 import type { EngineStatus } from "./types";
 
@@ -76,15 +76,12 @@ export function attachDemoListeners(): void {
         const resultPath = await invoke<string>("synthesize_demo", {
           engineId: state.selectedEngineId,
           text,
-          voice: state.selectedVoiceId || null,
+          voice: effectiveVoiceId(),
           language: effectiveLanguage(),
           speed: state.speed,
           outputWav: out,
           extra,
-          referenceAudio:
-            state.selectedEngineId.startsWith("VoxCPM2") && state.voxMode === "design"
-              ? null
-              : state.referenceWavPath,
+          referenceAudio: effectiveReferenceAudio(),
           maxChars: state.chunkMaxCharsByLang[state.selectedLanguage] ?? state.chunkMaxChars,
           maxWords: state.chunkStrategy === "Character Limit" ? 999999 : state.chunkMaxWords,
         });
@@ -174,7 +171,7 @@ export function attachDemoListeners(): void {
 
           await invoke("start_generation", {
             engineId: state.selectedEngineId,
-            voice: state.selectedVoiceId || null,
+            voice: effectiveVoiceId(),
             language: effectiveLanguage(),
             speed: state.speed,
             epubPath: testEpubPath,
@@ -183,10 +180,7 @@ export function attachDemoListeners(): void {
             maxChars: maxCharsForLang,
             extra,
             onlyChapters: null,
-            referenceAudio:
-              state.selectedEngineId.startsWith("VoxCPM2") && state.voxMode === "design"
-                ? null
-                : state.referenceWavPath,
+            referenceAudio: effectiveReferenceAudio(),
           });
 
           try {

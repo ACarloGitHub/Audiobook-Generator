@@ -25,6 +25,8 @@ export interface DependencyStatus {
   voxcpm2_path: string | null;
   audio8_installed: boolean;
   audio8_path: string | null;
+  zonos3_installed: boolean;
+  zonos3_path: string | null;
   ort_installed: boolean;
   cudnn_installed: boolean;
 }
@@ -125,7 +127,8 @@ function renderComponents(): string {
     (deps?.llama_server_installed ?? false) &&
     (deps?.qwentts_installed ?? false) &&
     (deps?.voxcpm2_installed ?? false) &&
-    (deps?.audio8_installed ?? false);
+    (deps?.audio8_installed ?? false) &&
+    (deps?.zonos3_installed ?? false);
   return `
     <h3>Bundled Components</h3>
     <p>These engine binaries ship inside the installer and should be present out of the box.</p>
@@ -134,6 +137,7 @@ function renderComponents(): string {
       ${componentRow("qwen-tts", deps?.qwentts_installed ?? false, deps?.qwentts_path ?? null)}
       ${componentRow("voxcpm2-cli", deps?.voxcpm2_installed ?? false, deps?.voxcpm2_path ?? null)}
       ${componentRow("audiocpp_cli (Audio8)", deps?.audio8_installed ?? false, deps?.audio8_path ?? null)}
+      ${componentRow("zonos3-server (ZONOS3-Mini)", deps?.zonos3_installed ?? false, deps?.zonos3_path ?? null)}
       <tr>
         <td><strong>ONNX Runtime</strong></td>
         <td>${deps?.ort_installed ? "✅ built-in" : "❌ not available"}</td>
@@ -152,9 +156,9 @@ function renderComponents(): string {
 function renderDone(): string {
   return `
     <h3>Setup Complete!</h3>
-    <p>All components are in place. You can now:</p>
+    <p>All components are in place. All engines except ZONOS3-Mini need a GPU; ZONOS3-Mini also runs on the CPU, more slowly. You can now:</p>
     <ol>
-      <li>Go to the <strong>Models</strong> panel to download TTS models (Qwen3-TTS, OuteTTS, VoxCPM2, Audio8)</li>
+      <li>Go to the <strong>Models</strong> panel to download TTS models (Qwen3-TTS, OuteTTS, VoxCPM2, Audio8, ZONOS3-Mini)</li>
       <li>Go to <strong>Configuration</strong> to select an engine and voice</li>
       <li>Go to <strong>EPUB & Options</strong> to load a book</li>
       <li>Go to <strong>Generate</strong> to create your audiobook</li>
