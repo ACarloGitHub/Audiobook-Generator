@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import "./styles.css";
 import { $, escapeHtml, hardwareLine } from "./frontend/helpers";
 import { state, PANEL_TITLES } from "./frontend/state";
@@ -122,6 +123,18 @@ function restoreFormValues(values: Map<string, string | boolean>): void {
   }
 }
 
+// Version shown in the sidebar. Read from the app itself (the value in
+// tauri.conf.json) instead of a literal that drifts at every release.
+let appVersion = "";
+
+async function loadAppVersion(): Promise<void> {
+  try {
+    appVersion = await getVersion();
+  } catch {
+    appVersion = "";
+  }
+}
+
 function render(): void {
   if (showWizard) {
     const app = $("#app");
@@ -140,7 +153,7 @@ function render(): void {
     <aside class="sidebar">
       <div class="sidebar-header">
         <h1 class="sidebar-title">Audiobook Generator</h1>
-        <p class="sidebar-version">v0.2.2</p>
+        <p class="sidebar-version">${appVersion ? `v${escapeHtml(appVersion)}` : ""}</p>
       </div>
       <nav><ul class="nav-list">${renderSidebar(state.currentPanel)}</ul></nav>
       <div class="sidebar-footer">
@@ -391,6 +404,7 @@ async function main(): Promise<void> {
   console.log("[main] starting Audiobook Generator UI");
 
   startVramMonitor();
+  await loadAppVersion();
 
   const needsWizard = await initWizard();
   if (needsWizard) {
