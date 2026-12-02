@@ -9,6 +9,59 @@ export async function loadModels(): Promise<ModelListEntry[]> {
   return await invoke<ModelListEntry[]>("list_models");
 }
 
+/**
+ * Downloads currently running, keyed by the Models-panel row name.
+ *
+ * This state must live OUTSIDE the rendered HTML: the panel is re-rendered
+ * from scratch whenever anything else changes (another download finishing,
+ * an engine status refresh), and a button whose "downloading" state only
+ * existed in the DOM reverted to "Download" while the transfer was still
+ * running — the user then clicked it again and two writers fought over the
+ * same .part file.
+ */
+interface ActiveDownload {
+  bytes: number;
+  total: number;
+  file: string;
+}
+const downloadsInFlight = new Map<string, ActiveDownload>();
+
+/** Per-million style percentage, or null while the size is still unknown. */
+function downloadPercent(info: ActiveDownload): number | null {
+  if (!info.total) return null;
+  return Math.min(100, Math.floor((info.bytes / info.total) * 100));
+}
+
+function downloadButtonLabel(info: ActiveDownload | undefined): string {
+  if (!info) return "Download";
+  const pct = downloadPercent(info);
+  return pct === null ? "Downloading..." : `Downloading... ${pct}%`;
+}
+
+/** Any download running right now? Then no new one may start. */
+function downloadInProgress(): boolean {
+  return downloadsInFlight.size > 0;
+}
+
+/** True once the backend progress listener is registered (it must be only once). */
+let modelsProgressListening = false;
+let wizardProgressListening = false;
+
+/**
+ * Paint the live percentage on the row's button without re-rendering the panel,
+ * so a 1.16 GB download does not rebuild the whole page (and wipe the log).
+ */
+function updateRowProgress(model: string, file: string, bytes: number, total: number): void {
+  const info = downloadsInFlight.get(model);
+  if (!info) return;
+  info.bytes = bytes;
+  info.total = total;
+  info.file = file;
+  const selector = `button[data-downloading][data-model="${model.replace(/"/g, '\\"')}"]`;
+  const button = document.querySelector(selector) as HTMLButtonElement | null;
+  if (button) button.textContent = downloadButtonLabel(info);
+}
+
 export function renderModels(status: EngineStatus, models: ModelListEntry[]): string {
   const installedCount = models.filter((m) => m.installed).length;
   const missingCount = models.length - installedCount;
@@ -20,10 +73,13 @@ export function renderModels(status: EngineStatus, models: ModelListEntry[]): st
         : m.supported
         ? `<span class="status-dot status-missing"></span> not installed`
         : `<span class="status-dot status-planned"></span> planned`;
+      const active = downloadsInFlight.get(m.name);
       const actionBtn = m.installed
         ? `<button class="btn-secondary btn-small" data-action="remove" data-model="${escapeHtml(m.name)}">Remove</button>`
         : m.supported
-        ? `<button class="btn-primary btn-small" data-action="download" data-model="${escapeHtml(m.name)}">Download</button>`
+        ? active
+          ? `<button class="btn-primary btn-small" disabled data-downloading="1" data-model="${escapeHtml(m.name)}">${escapeHtml(downloadButtonLabel(active))}</button>`
+          : `<button class="btn-primary btn-small" data-action="download" data-model="${escapeHtml(m.name)}"${downloadInProgress() ? " disabled" : ""}>Download</button>`
         : `<span class="field-help">not yet implemented</span>`;
       const noteHtml = m.note ? `<br/><span class="field-help">${escapeHtml(m.note)}</span>` : "";
       return `
@@ -160,9 +216,24 @@ export function attachModelsListeners(refresh: () => Promise<void>): void {
       const action = target.dataset.action;
       const model = target.dataset.model;
       if (!action || !model) return;
-      target.disabled = true;
-      const original = target.textContent;
-      target.textContent = action === "download" ? "Downloading..." : "Removing...";
+      if (action === "download") {
+        if (downloadInProgress()) {
+          appendLog(`[${new Date().toLocaleTimeString()}] Wait: another download is still running.`);
+          return;
+        }
+        // Claim the row before the first await: from here on every re-render
+        // draws this row as "Downloading..." and disables the other buttons.
+        downloadsInFlight.set(model, { bytes: 0, total: 0, file: "" });
+        target.disabled = true;
+        target.textContent = downloadButtonLabel(downloadsInFlight.get(model));
+        for (const other of document.querySelectorAll("button[data-action='download']")) {
+          (other as HTMLButtonElement).disabled = true;
+        }
+      } else {
+        target.disabled = true;
+        target.textContent = "Removing...";
+      }
+      const original = action === "download" ? "Download" : "Remove";
       try {
         if (action === "download") {
           appendLog(`[${new Date().toLocaleTimeString()}] Downloading ${model}...`);
@@ -173,49 +244,68 @@ export function attachModelsListeners(refresh: () => Promise<void>): void {
           await invoke("remove_model", { name: model });
           appendLog(`[${new Date().toLocaleTimeString()}] ${model} removed.`);
         }
+        downloadsInFlight.delete(model);
         await refresh();
       } catch (e) {
         appendLog(`[${new Date().toLocaleTimeString()}] ERROR: ${e}`);
+        downloadsInFlight.delete(model);
         target.disabled = false;
         target.textContent = original;
+        // Another download may now start again.
+        for (const other of document.querySelectorAll("button[data-action='download']")) {
+          (other as HTMLButtonElement).disabled = false;
+        }
       }
     });
   });
 
-  // Per-file download progress from backend
-  listen<{ model: string; file: string; phase: string; bytes: number; total: number; speed_bps: number; eta_seconds: number | null }>(
-    "model-progress",
-    (event) => {
-      const p = event.payload;
-      if (p.phase === "already_present") {
-        appendLog(`  ${p.file}: already on disk`);
-      } else if (p.phase === "downloading" || p.phase === "resuming") {
-        const pct = p.total > 0 ? `(${(p.bytes / p.total * 100).toFixed(1)}%)` : "";
-        appendLog(`  ${p.file}: ${p.bytes} bytes ${pct}`);
-      } else if (p.phase === "done") {
-        appendLog(`  ${p.file}: done (${p.bytes} bytes total)`);
-      } else if (p.phase === "error") {
-        appendLog(`  ERROR: ${p.file}`);
+  // Per-file download progress from backend.
+  //
+  // Registered ONCE for the whole app run: this module re-attaches its
+  // listeners after every render, and registering again each time made every
+  // progress line appear multiple times in the log.
+  if (!modelsProgressListening) {
+    modelsProgressListening = true;
+    listen<{ model: string; file: string; phase: string; bytes: number; total: number; speed_bps: number; eta_seconds: number | null }>(
+      "model-progress",
+      (event) => {
+        const p = event.payload;
+        if (p.phase === "already_present") {
+          appendLog(`  ${p.file}: already on disk`);
+        } else if (p.phase === "downloading" || p.phase === "resuming") {
+          const pct = p.total > 0 ? `(${(p.bytes / p.total * 100).toFixed(1)}%)` : "";
+          appendLog(`  ${p.file}: ${p.bytes} bytes ${pct}`);
+          updateRowProgress(p.model, p.file, p.bytes, p.total);
+        } else if (p.phase === "done") {
+          appendLog(`  ${p.file}: done (${p.bytes} bytes total)`);
+          updateRowProgress(p.model, p.file, p.total || p.bytes, p.total || p.bytes);
+        } else if (p.phase === "error") {
+          appendLog(`  ERROR: ${p.file}`);
+        }
       }
-    }
-  );
+    );
+  }
 
   // Also listen for the wizard's download-progress events so the same log
   // captures any wizard activity triggered while the user is on the Models tab.
-  listen<{ id: string; name: string; phase: string; bytes: number; total: number; speed_bps: number; eta_seconds: number | null }>(
-    "download-progress",
-    (event) => {
-      const p = event.payload;
-      if (p.phase === "downloading" || p.phase === "resuming") {
-        const pct = p.total > 0 ? `(${(p.bytes / p.total * 100).toFixed(1)}%)` : "";
-        appendLog(`  [wizard] ${p.name}: ${p.bytes} bytes ${pct}`);
-      } else if (p.phase === "extracting") {
-        appendLog(`  [wizard] Extracting ${p.name}...`);
-      } else if (p.phase === "done") {
-        appendLog(`  [wizard] ${p.name} installed.`);
+  // Registered once, like the model-progress listener above.
+  if (!wizardProgressListening) {
+    wizardProgressListening = true;
+    listen<{ id: string; name: string; phase: string; bytes: number; total: number; speed_bps: number; eta_seconds: number | null }>(
+      "download-progress",
+      (event) => {
+        const p = event.payload;
+        if (p.phase === "downloading" || p.phase === "resuming") {
+          const pct = p.total > 0 ? `(${(p.bytes / p.total * 100).toFixed(1)}%)` : "";
+          appendLog(`  [wizard] ${p.name}: ${p.bytes} bytes ${pct}`);
+        } else if (p.phase === "extracting") {
+          appendLog(`  [wizard] Extracting ${p.name}...`);
+        } else if (p.phase === "done") {
+          appendLog(`  [wizard] ${p.name} installed.`);
+        }
       }
-    }
-  );
+    );
+  }
 
   // Show models directory path + storage folder controls
   const refreshStorageDisplay = async () => {

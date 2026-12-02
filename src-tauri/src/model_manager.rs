@@ -800,6 +800,47 @@ pub async fn download_model(
     name: &str,
     app: &AppHandle,
 ) -> Result<ModelDownloadResult, String> {
+    // One download per row at a time. The UI disables the buttons, but the
+    // backend must not rely on that: two writers on the same `<file>.part`
+    // would corrupt the download, and a stale window could ask twice.
+    let _claim = claim_download(name)?;
+    download_model_claimed(name, app).await
+}
+
+/// Marks a row as downloading until the returned claim is dropped.
+#[derive(Debug)]
+struct DownloadClaim(String);
+
+impl Drop for DownloadClaim {
+    fn drop(&mut self) {
+        if let Ok(mut set) = download_claims().lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+fn download_claims() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static CLAIMS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    CLAIMS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn claim_download(name: &str) -> Result<DownloadClaim, String> {
+    let mut set = download_claims()
+        .lock()
+        .map_err(|_| "download lock poisoned".to_string())?;
+    if !set.insert(name.to_string()) {
+        return Err(format!(
+            "'{name}' is already downloading. Wait for it to finish: starting a second one would write the same file twice."
+        ));
+    }
+    Ok(DownloadClaim(name.to_string()))
+}
+
+async fn download_model_claimed(
+    name: &str,
+    app: &AppHandle,
+) -> Result<ModelDownloadResult, String> {
     if name == ZONOS3_ROW || name == ZONOS3_VOICES_ROW || name == ZONOS3_STEER_ROW {
         return download_zonos3(name, app).await;
     }
@@ -1334,5 +1375,33 @@ mod zonos3_registry_tests {
         assert_ne!(ZONOS3_ROW, ZONOS3_VOICES_ROW);
         assert_ne!(ZONOS3_ROW, ZONOS3_STEER_ROW);
         assert_ne!(ZONOS3_VOICES_ROW, ZONOS3_STEER_ROW);
+    }
+}
+
+#[cfg(test)]
+mod download_claim_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_download_of_the_same_row_is_refused_until_the_first_ends() {
+        // Phase 1: claim, second attempt fails.
+        {
+            let _first = claim_download("ZONOS3-Mini").expect("first claim");
+            let second = claim_download("ZONOS3-Mini");
+            assert!(second.is_err(), "a second claim must be refused");
+            // Another row is still free.
+            let other = claim_download("ZONOS3-Mini voices").expect("different row");
+            drop(other);
+        }
+        // Phase 2: after the first claim is dropped the row can be claimed again.
+        let again = claim_download("ZONOS3-Mini").expect("claim after release");
+        drop(again);
+    }
+
+    #[test]
+    fn the_refusal_explains_what_to_do() {
+        let _first = claim_download("Qwen3-TTS-12Hz-0.6B-Base").expect("first claim");
+        let err = claim_download("Qwen3-TTS-12Hz-0.6B-Base").unwrap_err();
+        assert!(err.contains("already downloading"), "message: {err}");
     }
 }
