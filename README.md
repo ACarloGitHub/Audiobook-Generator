@@ -57,7 +57,7 @@ Each model has its own license. You are responsible for reviewing and accepting 
 
 - **Multiple input formats** — EPUB, TXT, Markdown, DOCX and JSON books are all converted to chapters automatically
 - **Multiple TTS Engines** — Choose the best model for your needs, switch any time
-- **Voice Cloning** — Clone your own voice for a personal narrated audiobook (3-30 seconds of reference audio, depending on the engine; Audio8-TTS also needs the exact transcript and copies the pace and pauses of the sample)
+- **Voice Cloning** — Clone your own voice for a personal narrated audiobook (3-60 seconds of reference audio depending on the engine: 3 s for Qwen3-TTS, 5-60 s for ZONOS3-Mini; Audio8-TTS also needs the exact transcript and copies the pace and pauses of the sample)
 - **Text read the way it was written** — paragraphs and sentences are rebuilt from the book, so words are never glued together and a chunk never ends mid-sentence; Italian abbreviations, initials, ellipses and decimals are respected
 - **Automatic duration check** — after every chunk the app compares the audio length with the text it sent. A chunk that comes out truncated or stuck in a loop goes to Error Recovery instead of ending up in your book
 - **Voice sample checked before you start** — duration, pauses, clipping and the plausibility of the transcript are measured before a 20-chapter run, with a clear warning instead of a surprise at the end
