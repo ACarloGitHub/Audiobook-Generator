@@ -16,7 +16,7 @@ Audiobook Generator processes everything **locally on your machine**. No data is
 The application is composed of:
 
 - A Tauri shell (TypeScript frontend + Rust native core)
-- Native sidecar binaries shipped inside the installer: `llama-server`, `qwen-tts`, `voxcpm2-cli` and `audiocpp_cli` (load GGUF models). `ffmpeg` is optional: the app uses the system one when present, otherwise chapters are merged into WAV by the in-app fallback merger
+- Native sidecar binaries shipped inside the installer: `llama-server`, `qwen-tts`, `voxcpm2-cli`, `audiocpp_cli` and `zonos3-server` (load GGUF models or serve them over a loopback HTTP port). `ffmpeg` is optional: the app uses the system one when present, otherwise chapters are merged into WAV by the in-app fallback merger
 - An `ort`-backed ONNX Runtime for audio codec decoding (DAC speech codec for OuteTTS)
 - User-downloaded GGUF / ONNX model files in the per-user data directory
 
@@ -37,6 +37,7 @@ This project integrates several TTS models from different publishers. Each model
 - **OuteTTS 1.0 0.6B (OuteAI)** — [Apache 2.0](https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B) (Qwen3 0.6B backbone + DAC speech codec)
 - **VoxCPM2 (OpenBMB)** — [Apache 2.0](https://huggingface.co/openbmb/VoxCPM2) (2B tokenizer-free diffusion-AR TTS, 30 languages, 48 kHz; GGUF build from the official [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni) fork, compiled unmodified)
 - **Audio8-TTS-Realistic 0.6B (Edge0-AI)** — [Apache 2.0](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) (0.6B DualAR TTS with a 44.1 kHz neural codec, 23 languages; GGUF published by the [audio.cpp](https://github.com/0xShug0/audio.cpp) runtime project, loaded by `audiocpp_cli` compiled unmodified)
+- **ZONOS3-Mini (Zyphra)** — weights [Apache 2.0](https://huggingface.co/Zyphra/ZONOS3-Mini), runtime [MIT](https://github.com/Zyphra/ZONOS3-Mini) (100M-active-parameter multilingual TTS, 44 languages, 44.1 kHz; `zonos3-server` compiled unmodified from upstream, listening on `127.0.0.1` only, with a random per-run access token. The bundled `LICENSE` and `NOTICE` list the upstream third-party components: NVIDIA NeMo text-processing Apache-2.0, sacremoses MIT, Unicode CLDR Unicode-3.0, and others. Two optional upstream files that the default cloning mode would need — `zac-encoder.gguf` and `ssl-teacher.gguf`, 5.5 GB — are deliberately **not** downloaded: the app always uses the speaker-embedding path)
 
 The retired engines are no longer shipped or supported:
 

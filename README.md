@@ -39,7 +39,7 @@
 
 ## Supported TTS Engines
 
-All engines run locally through native C++ sidecar binaries (`llama-server`, `qwen-tts`, `voxcpm2-cli` and `audiocpp_cli`, built from the official [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni), [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) sources). There is no Python and no per-engine virtual environment to manage. All four runtimes ship inside the installer on every platform.
+All engines run locally through native C++ sidecar binaries (`llama-server`, `qwen-tts`, `voxcpm2-cli`, `audiocpp_cli` and `zonos3-server`, built from the official [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni), [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp), [audio.cpp](https://github.com/0xShug0/audio.cpp) and [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) sources). There is no Python and no per-engine virtual environment to manage. All five runtimes ship inside the installer on every platform.
 
 | Engine | License | Format | Quality | Languages | Voice Cloning | Status |
 |--------|---------|--------|---------|-----------|---------------|--------|
@@ -47,6 +47,7 @@ All engines run locally through native C++ sidecar binaries (`llama-server`, `qw
 | **OuteTTS 1.0 0.6B** (OuteAI) | Apache 2.0 | GGUF | Good | Multilingual | Yes (10 s ref) | Working |
 | **VoxCPM2** (OpenBMB) | Apache 2.0 | GGUF | Excellent | 30 languages, 48 kHz | 3 modes: Controllable Cloning, Ultimate Cloning, Voice Design | Working |
 | **Audio8-TTS-Realistic 0.6B** (Edge0-AI) | Apache 2.0 | GGUF | Excellent | 23 languages | Yes (reference sample **and** its exact transcript, both required) | Working |
+| **ZONOS3-Mini** (Zyphra) | Apache 2.0 (weights), MIT (runtime) | GGUF | Excellent | 44 languages, 44.1 kHz | Yes (5-60 s ref) + 27 official voices + voice-design controls | Working on Windows |
 
 Each model has its own license. You are responsible for reviewing and accepting the license of any model you download. See [SECURITY.md](SECURITY.md) for the per-model links.
 
@@ -60,7 +61,7 @@ Each model has its own license. You are responsible for reviewing and accepting 
 - **Text read the way it was written** — paragraphs and sentences are rebuilt from the book, so words are never glued together and a chunk never ends mid-sentence; Italian abbreviations, initials, ellipses and decimals are respected
 - **Automatic duration check** — after every chunk the app compares the audio length with the text it sent. A chunk that comes out truncated or stuck in a loop goes to Error Recovery instead of ending up in your book
 - **Voice sample checked before you start** — duration, pauses, clipping and the plausibility of the transcript are measured before a 20-chapter run, with a clear warning instead of a surprise at the end
-- **Multilingual** — the language is read from the book metadata (EPUB `dc:language`) and passed to the engines that accept it: Qwen3-TTS (`--lang`) and Audio8-TTS (language hint) expose a language picker in Configuration; OuteTTS and VoxCPM2 auto-detect the language from the text
+- **Multilingual** — the language is read from the book metadata (EPUB `dc:language`) and passed to the engines that accept it: Qwen3-TTS (`--lang`), Audio8-TTS (language hint) and ZONOS3-Mini (official `language` field, 44 codes) expose a language picker in Configuration; OuteTTS and VoxCPM2 auto-detect the language from the text
 - **Recovery Mode** — Resume interrupted generations from where they left off, with full manual control: retry failed chunks, split long chunks and retry, or merge chunks by hand
 - **User-chosen quantization** — Pick the model quantization that fits your hardware (e.g. VoxCPM2 Q8_0 vs F16)
 - **Custom storage folder** — Move models and engines (several GB) to any drive you like, from the Models panel
