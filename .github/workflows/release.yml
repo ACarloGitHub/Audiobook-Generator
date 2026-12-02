@@ -38,6 +38,17 @@ permissions:
 #               macos-arm64 binaries (Metal). Linux: official
 #               ubuntu-vulkan-x64 binaries (Vulkan, GPU-only).
 #               All pinned to b9756.
+#   zonos3/     zonos3-server + zonos3-cli (Zyphra/ZONOS3-Mini, servers/ggml),
+#               committed as ZONOS3_COMMIT with submodules servers/ggml/ggml
+#               and third_party/zyphra-textnorm. Unmodified upstream sources;
+#               the Rust text-normalizer is built by cargo during the CMake
+#               build (build-time only, no Python at runtime).
+#               Windows: prebuilt zip from the "engine-bins" release (CUDA
+#               archs 75;80;86;89;90). macOS: compiled in CI with Metal.
+#               Linux: compiled in CI with Vulkan. The bundled ggml-cpu
+#               backend is what lets this engine run without a GPU.
+#               Ships with the upstream LICENSE and NOTICE (MIT code +
+#               Apache-2.0 weights + third-party notices).
 #
 # ffmpeg is NOT bundled and is NOT downloaded at runtime: the app uses the
 # system ffmpeg when it finds one (PATH or the app resources) and otherwise
@@ -51,6 +62,7 @@ env:
   LLAMACPP_VERSION: b9756
   VOXCPM2_COMMIT: b9d15b8
   AUDIO8_COMMIT: c0cd77fa80285f8113883e0de06ffc781cf502f6
+  ZONOS3_COMMIT: a50e14117d99181ba7f28047b451ba03ba1a09a9
 
 jobs:
   build:
@@ -107,7 +119,7 @@ jobs:
           # See wiki/concepts/release-procedure.md for the rebuild procedure.
           $dst = "src-tauri\sidecars\bundled"
           New-Item -ItemType Directory -Path $dst -Force | Out-Null
-          foreach ($n in @("qwentts", "voxcpm2", "audio8", "llama.cpp", "cuda-shared")) {
+          foreach ($n in @("qwentts", "voxcpm2", "audio8", "zonos3", "llama.cpp", "cuda-shared")) {
             $url = "https://github.com/ACarloGitHub/Audiobook-Generator/releases/download/engine-bins/$n-windows-x64.zip"
             # curl.exe streams to disk: reliable for large files (unlike Invoke-WebRequest)
             curl.exe -fL --retry 3 --retry-delay 10 -o "$n.zip" $url
@@ -118,6 +130,9 @@ jobs:
           if (-not (Test-Path "$dst\voxcpm2\voxcpm2-cli.exe")) { throw "voxcpm2-cli.exe missing" }
           if (-not (Test-Path "$dst\llama.cpp\llama-server.exe")) { throw "llama-server.exe missing" }
           if (-not (Test-Path "$dst\audio8\audiocpp_cli.exe")) { throw "audiocpp_cli.exe missing" }
+          if (-not (Test-Path "$dst\zonos3\zonos3-server.exe")) { throw "zonos3-server.exe missing" }
+          if (-not (Test-Path "$dst\zonos3\zonos3-cli.exe")) { throw "zonos3-cli.exe missing" }
+          if (-not (Test-Path "$dst\zonos3\NOTICE")) { throw "zonos3 NOTICE missing" }
           if (-not (Test-Path "$dst\cuda-shared\cublasLt64_12.dll")) { throw "cuda-shared DLLs missing" }
           Get-ChildItem $dst -Recurse -File | Format-Table FullName, Length
 
@@ -209,6 +224,39 @@ jobs:
           # ggml is usually linked statically; copy any dylib anyway so a
           # future shared build cannot ship a bare executable.
           find audio.cpp/build -name "*.dylib" -exec cp -a {} "$dst/" \; 2>/dev/null || true
+          ls -la "$dst"
+
+      - name: Clone ZONOS3-Mini (unmodified upstream sources, macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          mkdir -p zonos3-src && cd zonos3-src
+          git init -q
+          git remote add origin https://github.com/Zyphra/ZONOS3-Mini
+          git fetch -q --depth 1 origin "${{ env.ZONOS3_COMMIT }}"
+          git checkout -q FETCH_HEAD
+          # Only the two submodules the native runtime needs: ggml and the
+          # Rust text normalizer (FuseAlign is Python-only, for speech edit).
+          git submodule update --init --depth 1 servers/ggml/ggml third_party/zyphra-textnorm
+
+      - name: Build zonos3 sidecars (macOS, Metal)
+        if: matrix.os == 'macos-latest'
+        run: |
+          cmake -S zonos3-src/servers/ggml -B zonos3-src/build \
+            -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DGGML_NATIVE=OFF
+          cmake --build zonos3-src/build --target zonos3-server zonos3-cli -j 4
+          dst="src-tauri/sidecars/bundled/zonos3"
+          mkdir -p "$dst"
+          for exe in zonos3-server zonos3-cli; do
+            f=$(find zonos3-src/build -name "$exe" -type f -perm +111 | head -1)
+            [ -n "$f" ] || { echo "$exe not found"; exit 1; }
+            cp "$f" "$dst/"
+          done
+          # Both binaries link the ggml backends dynamically: copy them all.
+          find zonos3-src/build -name "*.dylib" -exec cp -a {} "$dst/" \; 2>/dev/null || true
+          ls "$dst"/*.dylib >/dev/null 2>&1 || { echo "no dylib staged for zonos3"; exit 1; }
+          # The upstream NOTICE lists the bundled third-party licenses.
+          cp zonos3-src/LICENSE zonos3-src/NOTICE "$dst/"
+          chmod +x "$dst/zonos3-server" "$dst/zonos3-cli"
           ls -la "$dst"
 
       - name: Download official llama.cpp binaries (macOS arm64)
@@ -324,6 +372,35 @@ jobs:
           # ggml is usually linked statically; copy any shared library anyway so
           # a future shared build cannot ship a bare executable.
           find audio.cpp/build -name "*.so*" -exec cp -a {} "$dst/" \; 2>/dev/null || true
+          ls -la "$dst"
+
+      - name: Clone ZONOS3-Mini (unmodified upstream sources, Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          mkdir -p zonos3-src && cd zonos3-src
+          git init -q
+          git remote add origin https://github.com/Zyphra/ZONOS3-Mini
+          git fetch -q --depth 1 origin "${{ env.ZONOS3_COMMIT }}"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --depth 1 servers/ggml/ggml third_party/zyphra-textnorm
+
+      - name: Build zonos3 sidecars (Linux, Vulkan)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cmake -S zonos3-src/servers/ggml -B zonos3-src/build \
+            -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DGGML_NATIVE=OFF
+          cmake --build zonos3-src/build --target zonos3-server zonos3-cli -j 4
+          dst="src-tauri/sidecars/bundled/zonos3"
+          mkdir -p "$dst"
+          for exe in zonos3-server zonos3-cli; do
+            f=$(find zonos3-src/build -name "$exe" -type f | head -1)
+            [ -n "$f" ] || { echo "$exe not found"; exit 1; }
+            cp "$f" "$dst/"
+          done
+          find zonos3-src/build -name "*.so*" -exec cp -a {} "$dst/" \; 2>/dev/null || true
+          ls "$dst"/*.so >/dev/null 2>&1 || { echo "no shared library staged for zonos3"; exit 1; }
+          cp zonos3-src/LICENSE zonos3-src/NOTICE "$dst/"
+          chmod +x "$dst/zonos3-server" "$dst/zonos3-cli"
           ls -la "$dst"
 
       - name: Download official llama.cpp binaries (Linux x64, Vulkan)
