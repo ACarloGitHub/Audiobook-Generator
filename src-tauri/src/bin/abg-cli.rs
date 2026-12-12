@@ -18,6 +18,7 @@
 
 use anyhow::{bail, Context, Result};
 use audiobook_generator_lib::base_plugin::{BaseTTSPlugin, SynthesizeRequest};
+use audiobook_generator_lib::direction;
 use audiobook_generator_lib::plugin_manager::{
     defaults_for, startup_params, Audio8Paths, PluginManager, QwenPaths, VoxCpm2Paths, ZonosPaths,
 };
@@ -768,6 +769,138 @@ async fn tool_synthesize(args: &serde_json::Value) -> Result<String> {
     Ok(format!("WAV written to {}", path.display()))
 }
 
+/// Everything the marks validator needs, taken from the current session: the
+/// engine, the voices it actually has installed, and the extracted chapters.
+/// Extraction failing (no book loaded) is not fatal: quotations are skipped
+/// with a warning instead of blocking the whole check.
+fn validation_context(s: &Session) -> direction::ValidationContext {
+    let chapters = s
+        .book_path
+        .as_deref()
+        .and_then(|p| input::extract_chapters_from(Path::new(p)).ok())
+        .map(|chapters| {
+            chapters
+                .into_iter()
+                .map(|c| (c.title, c.text))
+                .collect::<Vec<(String, String)>>()
+        });
+    let engine = s.engine.clone();
+    let voices = engine
+        .as_deref()
+        .map(|e| defaults_for(e).voices.into_iter().map(|v| v.id).collect())
+        .unwrap_or_default();
+    direction::ValidationContext {
+        engine_id: engine,
+        voices,
+        chapters,
+        chunker_version: recovery::CURRENT_CHUNKER_VERSION,
+    }
+}
+
+fn cast_report_json(
+    report: &direction::Report,
+    document: &direction::DirectionDocument,
+    file: Option<&Path>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": report.ok(),
+        "file": file.map(|p| p.to_string_lossy().to_string()),
+        "errors": report.errors,
+        "warnings": report.warnings,
+        "cast": document.cast.len(),
+        "marks": document.marks.len(),
+    })
+}
+
+/// The marks file tool: who speaks, anchored to quotations. Writing is
+/// deliberately gated on validation — a file that does not validate is not
+/// written at all, so a half-finished attempt never looks like a usable one.
+fn tool_cast(args: &serde_json::Value) -> Result<String> {
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("show");
+    let s = session_load();
+    let dir: Option<PathBuf> = args
+        .get("dir")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .or_else(|| s.output_dir.as_ref().map(PathBuf::from));
+
+    let document_from_args = |args: &serde_json::Value| -> Result<direction::DirectionDocument> {
+        if let Some(value) = args.get("document") {
+            return serde_json::from_value(value.clone())
+                .context("'document' is not a valid direction document");
+        }
+        if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read {path}"))?;
+            return serde_json::from_str(&text)
+                .with_context(|| format!("{path} is not a valid direction document"));
+        }
+        bail!("missing 'document' (inline JSON) or 'path' (a file to import)")
+    };
+
+    match action {
+        "set" => {
+            let dir = dir.context(
+                "no 'dir' given and no output_dir in the session: say where the book folder is",
+            )?;
+            let mut document = document_from_args(args)?;
+            let ctx = validation_context(&s);
+            // Fill what the tool knows better than the caller, never overwrite.
+            if document.meta.engine_id.is_none() {
+                document.meta.engine_id = ctx.engine_id.clone();
+            }
+            if document.meta.created_at.is_none() {
+                document.meta.created_at = Some(recovery::now_stamp());
+            }
+            if document.meta.chunker_version.is_none() {
+                document.meta.chunker_version = Some(ctx.chunker_version);
+            }
+            if document.meta.chapters.is_empty() {
+                if let Some(chapters) = ctx.chapters.as_deref() {
+                    document.meta.chapters = direction::chapter_lengths(chapters);
+                }
+            }
+            let report = direction::validate(&document, &ctx);
+            if !report.ok() {
+                return Ok(serde_json::to_string_pretty(&cast_report_json(
+                    &report, &document, None,
+                ))?);
+            }
+            let path = direction::save(&dir, &document)?;
+            Ok(serde_json::to_string_pretty(&cast_report_json(
+                &report,
+                &document,
+                Some(&path),
+            ))?)
+        }
+        "show" => {
+            let dir = dir.context("no 'dir' given and no output_dir in the session")?;
+            let document = direction::load(&dir)?;
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "file": direction::path_in(&dir).to_string_lossy().to_string(),
+                "document": document,
+            }))?)
+        }
+        "validate" => {
+            let (document, file) = if args.get("document").is_some() || args.get("path").is_some() {
+                (document_from_args(args)?, args.get("path").and_then(|v| v.as_str()).map(PathBuf::from))
+            } else {
+                let dir = dir.context("no 'dir' given and no output_dir in the session")?;
+                let document = direction::load(&dir)?;
+                (document, Some(direction::path_in(&dir)))
+            };
+            let ctx = validation_context(&s);
+            let report = direction::validate(&document, &ctx);
+            Ok(serde_json::to_string_pretty(&cast_report_json(
+                &report,
+                &document,
+                file.as_deref(),
+            ))?)
+        }
+        other => bail!("unknown cast action '{other}'"),
+    }
+}
+
 fn tool_book(args: &serde_json::Value) -> Result<String> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("chapters");
     match action {
@@ -1443,6 +1576,7 @@ async fn dispatch_tool(pm: &PluginManager, name: &str, args: &serde_json::Value)
         "configure" => tool_configure(pm, args).await,
         "synthesize" => tool_synthesize(args).await,
         "book" => tool_book(args),
+        "cast" => tool_cast(args),
         "generate" => tool_generate(args).await,
         "recover" => tool_recover(args).await,
         other => bail!("unknown tool '{other}'"),
@@ -1671,6 +1805,20 @@ fn mcp_tools() -> serde_json::Value {
                     "reference_transcript": { "type": "string", "description": "Transcript TEXT of the reference audio (NOT a file path — write the actual words spoken in the reference audio). Required by some engines for good quality voice cloning." },
                     "output_dir": { "type": "string", "description": "Default output folder for generate" },
                     "params": { "type": "object", "description": "Engine parameters as key/value, e.g. {\"temperature\": \"0.7\"}; voice-design doses go in \"steer\" as a JSON object of cursor id -> number" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "cast",
+            "description": "The marks file: who speaks, and how. Optional — without it the book is read by one voice as always. Actions: set (write <dir>/direction.json, only if it validates), show (read it back), validate (check it and report every problem at once: cast ids, voices installed, chapters, quotations with their real occurrence counts, speakers, and the direction expressed in the language of the engine the file was written for). ZONOS3-Mini takes numeric 'controls'/'accents'; Qwen3-TTS Custom Voice and Voice Design take a natural-language 'instruct' (never the Base variant); Audio8, OuteTTS and VoxCPM2 have no direction, so a direction block on them is an error. Zonos cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine. 'dir' defaults to the session output folder.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["set", "show", "validate"] },
+                    "dir": { "type": "string", "description": "Book folder holding direction.json (defaults to the session output_dir)" },
+                    "document": { "type": "object", "description": "The direction document (set, validate)" },
+                    "path": { "type": "string", "description": "A direction.json file to import (set, validate)" }
                 },
                 "required": ["action"]
             }

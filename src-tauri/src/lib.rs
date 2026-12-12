@@ -7,6 +7,7 @@ pub mod book_registry;
 pub mod chunker;
 mod commands;
 pub mod config;
+pub mod direction;
 mod epub;
 pub mod gpu_guard;
 pub mod history;
