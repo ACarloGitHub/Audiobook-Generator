@@ -1813,6 +1813,105 @@
           "type": "bool",
           "default": false,
           "description": "Join consecutive paragraphs while they fit the character budget. EXPERIMENT ONLY, default off: merging with a 1600-character budget produced requests the engine closed early (prova D, 2026-12-08: the date was cut mid-sentence and the next block resumed later, so words were never spoken). Turn it on only together with a truncation check."
+        },
+        "loudness": {
+          "type": "float",
+          "default": -21.6,
+          "min": -60.0,
+          "max": 0.0,
+          "api_field": "condition_values.loudness",
+          "description": "Target loudness in LUFS, sent as one of the three prosody condition rows. Raise it (towards -16) for a louder reading, lower it (towards -26) for a quieter one; the engine maps it to its own bucket. Keep it the same for the whole book or the blocks will not match.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "fmax": {
+          "type": "float",
+          "default": 20000.0,
+          "min": 0.0,
+          "max": 24000.0,
+          "api_field": "condition_values.fmax",
+          "description": "Bandwidth in Hz, the closest thing Zonos has to a frequency control: a lower value gives a duller, more muffled voice, the default 20000 keeps the full band. Changing it mid-book changes the timbre between blocks.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "speaking_rate": {
+          "type": "float",
+          "default": 15.6,
+          "min": 0.0,
+          "max": 60.0,
+          "api_field": "condition_values.speaking_rate",
+          "description": "Speaking rate in utf-8 bytes per second. Italian narration measures about 15.6; lower is slower, higher is faster. It also drives the frame budget used to size a block, so it must stay constant for the book.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "speaker_cfg_scale": {
+          "type": "float",
+          "default": 1.0,
+          "min": 1.0,
+          "max": 4.0,
+          "api_field": "speaker_cfg_scale",
+          "description": "Guidance on the speaker: 1 disables it, above 1 pushes the voice harder towards its reference (needs server batch >= 2, which the app already starts with). Keeps a cloned voice close to its sample; too high sounds strained.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "controls_cfg_scale": {
+          "type": "float",
+          "default": 1.0,
+          "min": 1.0,
+          "max": 4.0,
+          "api_field": "controls_cfg_scale",
+          "description": "Guidance on the voice-design directions: 1 disables it, above 1 makes the direction doses act more strongly (needs speaker_mode embedding and batch >= 2). Only useful with the steering bundle.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "steer_hold": {
+          "type": "float",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "api_field": "steer_hold",
+          "description": "How much of a hidden-space direction is kept after its onset: 1 keeps it constant (default), lower values release it so pitch and loudness do not climb over a long passage. Needs a bundle carrying steer_release.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "steer_onset_seconds": {
+          "type": "float",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 30.0,
+          "api_field": "steer_onset_seconds",
+          "description": "Seconds of generated speech holding the full direction dose before the release ramp starts. Same requirement as steer_hold.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "steer_ramp_seconds": {
+          "type": "float",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 30.0,
+          "api_field": "steer_ramp_seconds",
+          "description": "Length in seconds of the linear ramp from the full dose to steer_hold times the dose. Same requirement as steer_hold.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "decoder": {
+          "type": "string",
+          "default": "keep2_plain",
+          "options": [
+            "keep2_plain",
+            "full_mr"
+          ],
+          "api_field": "decoder",
+          "description": "Which acoustic decoder the server uses. keep2_plain is the default and lightest; full_mr is the alternative served by the same engine. The list comes from the running server.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "decode_context": {
+          "type": "int",
+          "default": 30,
+          "min": 0,
+          "max": 450,
+          "api_field": "decode_context",
+          "description": "Frames of the reference audio decoded before generation starts, so the first generated frame is not the decoder position 0. Only meaningful with a reference prompt.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+        },
+        "condition_buckets": {
+          "type": "string",
+          "default": "",
+          "api_field": "condition_buckets",
+          "description": "Advanced alternative to the three condition values: bucket ids in the order loudness,fmax,speaking_rate (the engine's own 'unknown' id is 10/10/30 here). Set it only after reading the edges in the registry; it wins over the values per name. Leave empty to use the measured values.",
+          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
         }
       },
       "mode_specific_params": {
@@ -1868,7 +1967,8 @@
         "Output is 44.1 kHz mono WAV; the server applies the official soft limiter at -1 dBFS (the CLI does not: its peak exceeded 1.0).",
         "Windows is not declared tested by Zyphra: verified here with MSVC 19.39 + CUDA 12.8, x64, arch 86.",
         "The bundled ggml-cpu backend is what lets this engine run without a GPU.",
-        "No Python at runtime: Python is needed only for speech editing (/v2/edit), plugins and the studio, none of which we use."
+        "No Python at runtime: Python is needed only for speech editing (/v2/edit), plugins and the studio, none of which we use.",
+        "Deliberately not settable: stream, stream_decode, stream_codebooks, stream_codebooks_scope and format (the app always asks for one buffered WAV); speaker_embedding_id/speaker_mode/speaker_audio_base64/speaker_reference_codes/speaker_blend_* (the app owns voice selection and cloning); control_spans, control_span_rate, accent, accent_strength, laci (they need a span editor or alignment heads we do not ship); the edit/ASR endpoints."
       ],
       "condition_tokens": {
         "note": "The three prosody condition rows every Zonos prompt carries. Read from the running engine with GET /v2/capabilities on 2026-12-08 (condition_tokens: enabled, names, units, bucket_counts, edges, unknown_ids). The plugin always sends them: with no conditions the server treats all three as 'unknown' and the model re-decides prosody on every block, which is audible as the voice changing between blocks.",

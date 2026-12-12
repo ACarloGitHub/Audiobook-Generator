@@ -636,6 +636,11 @@ impl ZonosPlugin {
             .cloned()
             .unwrap_or_default();
         for (name, spec) in params {
+            // The three condition scalars travel inside `condition_values`, not
+            // as top-level request fields, so the engine's schema stays valid.
+            if matches!(name.as_str(), "loudness" | "fmax" | "speaking_rate") {
+                continue;
+            }
             let Some(raw) = request.extra.get(&name) else { continue };
             let raw = raw.trim();
             if raw.is_empty() {
@@ -676,7 +681,7 @@ impl ZonosPlugin {
         // Prosody conditions: always sent, never left to the model's own
         // decision per block. `condition_values` lets the engine map the values
         // to its own buckets, so a checkpoint with different edges still works.
-        if let Some(conditions) = condition_values() {
+        if let Some(conditions) = condition_values(&request.extra) {
             body["condition_values"] = conditions;
         }
         // Voice-design doses chosen in the Configuration panel, if any.
@@ -966,12 +971,20 @@ fn chapter_for_speech(text: &str, max_chars: usize, extra: &HashMap<String, Stri
 /// "unknown" for all three, and the checkpoint then re-decides prosody on every
 /// block — audible as the voice changing between blocks. The defaults come from
 /// the registry and were measured on Italian narration (2026-12-08).
-fn condition_values() -> Option<Value> {
+fn condition_values(extra: &HashMap<String, String>) -> Option<Value> {
     let entry = engine_entry();
-    let defaults = entry.get("condition_tokens")?.get("defaults")?;
+    let params = entry.get("parameters")?.as_object()?;
     let mut map = serde_json::Map::new();
     for name in ["loudness", "fmax", "speaking_rate"] {
-        if let Some(value) = defaults.get(name).and_then(|v| v.as_f64()) {
+        // An explicit value from the panel, the CLI or the session wins; the
+        // registry default is only the fallback, so every one of the three is a
+        // real setting and none is hardcoded.
+        let from_extra = extra.get(name).and_then(|v| v.trim().parse::<f64>().ok());
+        let from_registry = params
+            .get(name)
+            .and_then(|p| p.get("default"))
+            .and_then(|v| v.as_f64());
+        if let Some(value) = from_extra.or(from_registry) {
             map.insert(name.to_string(), json!(value));
         }
     }
@@ -1139,13 +1152,13 @@ pub fn synthesize_book(
     let fresh = crate::audio_profile::AudioProfile {
         version: crate::audio_profile::CURRENT_VERSION,
         engine_id: Some(plugin.variant_name.clone()),
-        loudness_target_dbfs: condition_values()
+        loudness_target_dbfs: condition_values(extra)
             .and_then(|c| c.get("loudness").and_then(|v| v.as_f64()))
             .unwrap_or(-21.6),
         speaking_rate: Some(frame_budget_for_profile.bytes_per_second),
         frame_rate_hz: Some(frame_budget_for_profile.frame_hz),
         max_tokens_ceiling: Some(frame_budget_for_profile.ceiling),
-        conditions: condition_values(),
+        conditions: condition_values(extra),
         seed: extra.get("seed").cloned(),
         created_at: Some(recovery::now_stamp()),
     };

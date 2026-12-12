@@ -180,6 +180,19 @@ export function collectParamExtras(): Record<string, string> {
     put("zonos-seed", "seed");
     const textNorm = document.getElementById("zonos-text-norm") as HTMLInputElement | null;
     if (textNorm) extra["text_normalization"] = textNorm.checked ? "true" : "false";
+    // Prosody conditions and the other Zonos request fields: every one of them
+    // is a real setting, sent as-is when the user fills it.
+    put("zonos-loudness", "loudness");
+    put("zonos-fmax", "fmax");
+    put("zonos-speaking-rate", "speaking_rate");
+    put("zonos-speaker-cfg", "speaker_cfg_scale");
+    put("zonos-controls-cfg", "controls_cfg_scale");
+    put("zonos-steer-hold", "steer_hold");
+    put("zonos-steer-onset", "steer_onset_seconds");
+    put("zonos-steer-ramp", "steer_ramp_seconds");
+    put("zonos-decoder", "decoder");
+    put("zonos-decode-context", "decode_context");
+    put("zonos-condition-buckets", "condition_buckets");
     // Longer blocks: every request boundary is a fresh prosody decision, so
     // joining paragraphs within the budget makes the voice steadier.
     const merge = document.getElementById("zonos-merge-paragraphs") as HTMLInputElement | null;

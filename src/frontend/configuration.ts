@@ -473,6 +473,17 @@ function renderZonosControls(): string {
         ${paramAuto("zonos-seed", "Seed (-1 = random)", "seed")}
         ${paramCheckbox("zonos-text-norm", "Text Normalization (numbers, dates, abbreviations)", "text_normalization")}
         ${paramCheckbox("zonos-merge-paragraphs", "Join paragraphs into longer blocks (steadier voice, fewer seams)", "merge_paragraphs")}
+        ${paramAuto("zonos-loudness", "Loudness (LUFS, prosody condition; keep constant per book)", "loudness")}
+        ${paramAuto("zonos-fmax", "Bandwidth fmax (Hz; lower = duller voice)", "fmax")}
+        ${paramAuto("zonos-speaking-rate", "Speaking rate (utf-8 bytes/s; also sizes the blocks)", "speaking_rate")}
+        ${paramAuto("zonos-speaker-cfg", "Speaker guidance (1 = off, needs batch >= 2)", "speaker_cfg_scale")}
+        ${paramAuto("zonos-controls-cfg", "Voice-design guidance (1 = off)", "controls_cfg_scale")}
+        ${paramAuto("zonos-steer-hold", "Steer hold (0..1; needs the voice-design bundle)", "steer_hold")}
+        ${paramAuto("zonos-steer-onset", "Steer onset (seconds)", "steer_onset_seconds")}
+        ${paramAuto("zonos-steer-ramp", "Steer ramp (seconds)", "steer_ramp_seconds")}
+        ${paramAuto("zonos-decoder", "Decoder (keep2_plain / full_mr)", "decoder")}
+        ${paramAuto("zonos-decode-context", "Decode context (frames, reference prompts only)", "decode_context")}
+        ${paramAuto("zonos-condition-buckets", "Condition buckets (advanced: loudness,fmax,speaking_rate ids)", "condition_buckets")}
         <p class="field-help">Every value above is Zyphra's own: defaults, ranges and descriptions come from generation.json and the request schema. Where no range is declared, the field is a free number on purpose.</p>
       </details>
       ${renderZonosVoiceDesign()}
@@ -717,7 +728,9 @@ export function attachConfigurationListeners(render: () => void): void {
         "zonos-temperature", "zonos-topk", "zonos-top-p", "zonos-min-p",
         "zonos-repetition-penalty", "zonos-repetition-window", "zonos-repetition-codebooks",
         "zonos-max-tokens", "zonos-silence-prefill", "zonos-headroom-db", "zonos-seed",
-        "zonos-merge-paragraphs"];
+        "zonos-merge-paragraphs", "zonos-loudness", "zonos-fmax", "zonos-speaking-rate",
+        "zonos-speaker-cfg", "zonos-controls-cfg", "zonos-steer-hold", "zonos-steer-onset",
+        "zonos-steer-ramp", "zonos-decoder", "zonos-decode-context", "zonos-condition-buckets"];
     for (const id of advIds) {
         const el = document.getElementById(id) as HTMLInputElement | null;
         if (!el) continue;
