@@ -180,6 +180,10 @@ export function collectParamExtras(): Record<string, string> {
     put("zonos-seed", "seed");
     const textNorm = document.getElementById("zonos-text-norm") as HTMLInputElement | null;
     if (textNorm) extra["text_normalization"] = textNorm.checked ? "true" : "false";
+    // Longer blocks: every request boundary is a fresh prosody decision, so
+    // joining paragraphs within the budget makes the voice steadier.
+    const merge = document.getElementById("zonos-merge-paragraphs") as HTMLInputElement | null;
+    if (merge) extra["merge_paragraphs"] = merge.checked ? "true" : "false";
     extra["device"] = state.zonosDevice;
     // Voice-design doses: only what the user actually moved.
     const steer: Record<string, number> = {};

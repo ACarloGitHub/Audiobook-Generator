@@ -472,6 +472,7 @@ function renderZonosControls(): string {
         ${paramAuto("zonos-headroom-db", "Output Attenuation (dB)", "headroom_db")}
         ${paramAuto("zonos-seed", "Seed (-1 = random)", "seed")}
         ${paramCheckbox("zonos-text-norm", "Text Normalization (numbers, dates, abbreviations)", "text_normalization")}
+        ${paramCheckbox("zonos-merge-paragraphs", "Join paragraphs into longer blocks (steadier voice, fewer seams)", "merge_paragraphs")}
         <p class="field-help">Every value above is Zyphra's own: defaults, ranges and descriptions come from generation.json and the request schema. Where no range is declared, the field is a free number on purpose.</p>
       </details>
       ${renderZonosVoiceDesign()}
@@ -715,7 +716,8 @@ export function attachConfigurationListeners(render: () => void): void {
         "vox-temperature", "vox-cfg", "vox-timesteps", "vox-steps", "vox-seed",
         "zonos-temperature", "zonos-topk", "zonos-top-p", "zonos-min-p",
         "zonos-repetition-penalty", "zonos-repetition-window", "zonos-repetition-codebooks",
-        "zonos-max-tokens", "zonos-silence-prefill", "zonos-headroom-db", "zonos-seed"];
+        "zonos-max-tokens", "zonos-silence-prefill", "zonos-headroom-db", "zonos-seed",
+        "zonos-merge-paragraphs"];
     for (const id of advIds) {
         const el = document.getElementById(id) as HTMLInputElement | null;
         if (!el) continue;
@@ -814,7 +816,7 @@ export function attachConfigurationListeners(render: () => void): void {
 
     // Boolean engine flags: persisted like the numeric overrides so a panel
     // switch does not silently disable them.
-    for (const id of ["qwen-greedy", "qwen-no-fa", "qwen-clamp-fp16", "zonos-text-norm"]) {
+    for (const id of ["qwen-greedy", "qwen-no-fa", "qwen-clamp-fp16", "zonos-text-norm", "zonos-merge-paragraphs"]) {
         const el = document.getElementById(id) as HTMLInputElement | null;
         if (!el) continue;
         const saved = state.engineParamOverrides[id];
