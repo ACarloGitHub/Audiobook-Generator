@@ -1132,11 +1132,50 @@ pub fn synthesize_book(
         max_chars
     };
 
+    // The book's own audio profile: loudness target, conditions, seed. Written on
+    // the first run and reused on every later one, so a job stopped after three
+    // chapters sounds the same when it is resumed.
+    let frame_budget_for_profile = FrameBudget::from_registry();
+    let fresh = crate::audio_profile::AudioProfile {
+        version: crate::audio_profile::CURRENT_VERSION,
+        engine_id: Some(plugin.variant_name.clone()),
+        loudness_target_dbfs: condition_values()
+            .and_then(|c| c.get("loudness").and_then(|v| v.as_f64()))
+            .unwrap_or(-21.6),
+        speaking_rate: Some(frame_budget_for_profile.bytes_per_second),
+        frame_rate_hz: Some(frame_budget_for_profile.frame_hz),
+        max_tokens_ceiling: Some(frame_budget_for_profile.ceiling),
+        conditions: condition_values(),
+        seed: extra.get("seed").cloned(),
+        created_at: Some(recovery::now_stamp()),
+    };
+    let profile = match crate::audio_profile::load_or_create(output_dir, fresh) {
+        Ok((profile, created)) => {
+            if let Some(cb) = progress.as_deref_mut() {
+                cb(&format!(
+                    "Audio profile {}: loudness target {:.1} dBFS",
+                    if created { "written" } else { "reused" },
+                    profile.loudness_target_dbfs
+                ));
+            }
+            Some(profile)
+        }
+        Err(e) => {
+            warn!("cannot read or write the audio profile: {e:#}");
+            None
+        }
+    };
+
     // One seed per book, exactly as Audio8, OuteTTS and VoxCPM2 do: without it
     // every block draws its own seed and the same book cannot be reproduced.
     // It goes into the effective parameters BEFORE the recovery metadata is
     // written, so a retry reuses the seed that produced the block.
     let mut extra_owned = extra.clone();
+    if extra_owned.get("seed").map(|s| s.trim().is_empty() || s.trim() == "-1").unwrap_or(true) {
+        if let Some(stored) = profile.as_ref().and_then(|p| p.seed.clone()) {
+            extra_owned.insert("seed".to_string(), stored);
+        }
+    }
     let seed_missing = extra_owned
         .get("seed")
         .map(|s| s.trim().is_empty() || s.trim() == "-1")
@@ -1464,24 +1503,12 @@ pub fn synthesize_book(
             // Gains are matched only between blocks that share speaker and
             // direction, so an intentionally softer or louder passage keeps its
             // character.
-            if plan.is_some() && wavs.len() > 1 {
-                let mut groups: Vec<usize> = Vec::with_capacity(work.len());
-                let mut keys: Vec<(String, Option<String>)> = Vec::new();
-                for (_, speaker_id, _, direction) in work.iter() {
-                    let key = (
-                        speaker_id.clone().unwrap_or_default(),
-                        direction.as_ref().map(|d| format!("{d:?}")),
-                    );
-                    let position = match keys.iter().position(|k| k == &key) {
-                        Some(position) => position,
-                        None => {
-                            keys.push(key);
-                            keys.len() - 1
-                        }
-                    };
-                    groups.push(position);
-                }
-                match crate::loudness::normalise_in_place(&wavs, &groups) {
+            if wavs.len() > 1 {
+                let target = profile
+                    .as_ref()
+                    .map(|p| p.loudness_target_dbfs)
+                    .unwrap_or(-21.6);
+                match crate::loudness::normalise_to_target(&wavs, target) {
                     Ok(Some(report)) => {
                         if let Some(cb) = progress.as_deref_mut() {
                             cb(&report.to_string());
