@@ -804,8 +804,155 @@ fn tool_book(args: &serde_json::Value) -> Result<String> {
                 &chapters,
             ))
         }
+        // Read the text the app is about to synthesize. Same extraction as
+        // `generate`, so an agent works on exactly the words that will be read.
+        "text" => {
+            let s = session_load();
+            let path = s
+                .book_path
+                .as_deref()
+                .context("no book loaded; use book action=load first")?;
+            let chapters = input::extract_chapters_from(Path::new(path))?;
+            if chapters.is_empty() {
+                bail!("the book produced no chapters: nothing to read");
+            }
+            let title = s.book_title.clone().unwrap_or_else(|| "book".to_string());
+            let chunk_budget = s
+                .engine
+                .as_deref()
+                .map(|e| defaults_for(e).chunk_max_chars as usize)
+                .filter(|n| *n > 0);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(TEXT_DEFAULT_LIMIT as u64) as usize;
+            let limit = limit.clamp(1, TEXT_MAX_LIMIT);
+            let offset = args
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+
+            let Some(wanted) = args.get("chapter").and_then(|v| v.as_str()) else {
+                // No chapter named: the catalogue, never the whole book.
+                let listing: Vec<serde_json::Value> = chapters
+                    .iter()
+                    .map(|c| {
+                        serde_json::json!({
+                            "chapter": c.title,
+                            "total_chars": c.text.chars().count(),
+                            "chunks": chunk_budget.map(|b| chunker::chunk_text(&c.text, 1000, b).len()),
+                        })
+                    })
+                    .collect();
+                return Ok(serde_json::to_string_pretty(&serde_json::json!({
+                    "book": title,
+                    "chapters": listing,
+                    "hint": "pass chapter=<name> to read one; pages are bounded by limit, follow next_offset",
+                }))?);
+            };
+
+            let chapter = chapters
+                .iter()
+                .find(|c| &c.title == wanted)
+                .with_context(|| {
+                    let names: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
+                    format!(
+                        "chapter '{wanted}' does not exist in this book; chapters: {}",
+                        names.join(", ")
+                    )
+                })?;
+            let total_chars = chapter.text.chars().count();
+            let (window, start, next) = text_window(&chapter.text, offset, limit);
+            let mut out = serde_json::json!({
+                "book": title,
+                "chapter": chapter.title,
+                "total_chars": total_chars,
+                "offset": start,
+                "limit": limit,
+                "next_offset": next,
+                "chunks": chunk_budget.map(|b| chunker::chunk_text(&chapter.text, 1000, b).len()),
+                "text": window,
+            });
+            if next.is_none() && start >= total_chars {
+                out["note"] = serde_json::json!(
+                    "this offset is past the end of the chapter: the text is complete above"
+                );
+            }
+            Ok(serde_json::to_string_pretty(&out)?)
+        }
+        // Count the exact occurrences of a quotation. Marks are anchored to
+        // quotes, so an agent must be able to check one before using it.
+        "find" => {
+            let quote = args
+                .get("quote")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+                .context("missing 'quote': the exact text to look for")?;
+            let s = session_load();
+            let path = s
+                .book_path
+                .as_deref()
+                .context("no book loaded; use book action=load first")?;
+            let chapters = input::extract_chapters_from(Path::new(path))?;
+            let only = args.get("chapter").and_then(|v| v.as_str());
+            let mut found = Vec::new();
+            let mut total = 0usize;
+            for chapter in &chapters {
+                if only.map(|w| w != chapter.title).unwrap_or(false) {
+                    continue;
+                }
+                let occurrences = count_occurrences(&chapter.text, quote);
+                if occurrences > 0 {
+                    total += occurrences;
+                    found.push(serde_json::json!({
+                        "chapter": chapter.title,
+                        "occurrences": occurrences,
+                    }));
+                }
+            }
+            let mut out = serde_json::json!({
+                "book": s.book_title.clone().unwrap_or_else(|| "book".to_string()),
+                "quote": quote,
+                "total_occurrences": total,
+                "chapters": found,
+            });
+            if total == 0 {
+                out["note"] = serde_json::json!(
+                    "this exact phrase is not in the extracted text: the match is literal, not fuzzy"
+                );
+            }
+            Ok(serde_json::to_string_pretty(&out)?)
+        }
         other => bail!("unknown book action '{other}'"),
     }
+}
+
+/// Default and maximum size of a text slice. A chapter can be far larger than
+/// an agent's context, so reading always happens in explicit pages.
+const TEXT_DEFAULT_LIMIT: usize = 4000;
+const TEXT_MAX_LIMIT: usize = 20000;
+
+/// One page of `text` starting at `offset`, measured in **characters** (the
+/// same unit as `total_chars` and as the chunk budget, so an agent never has to
+/// think in bytes). Returns the slice, the offset actually used and where the
+/// next page starts (`None` at the end).
+fn text_window(text: &str, offset: usize, limit: usize) -> (String, usize, Option<usize>) {
+    let total = text.chars().count();
+    let start = offset.min(total);
+    let slice: String = text.chars().skip(start).take(limit).collect();
+    let end = start + slice.chars().count();
+    let next = if end < total { Some(end) } else { None };
+    (slice, start, next)
+}
+
+/// Exact, non-overlapping occurrences of `needle`. An empty needle matches
+/// nothing (never an infinite or meaningless count).
+fn count_occurrences(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    haystack.match_indices(needle).count()
 }
 
 fn format_book_listing(title: &str, chapters: &[input::Chapter]) -> String {
@@ -1549,13 +1696,17 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "book",
-            "description": "Load a document (epub, txt, md, docx, json) and inspect its chapters. Actions: load, chapters.",
+            "description": "Load a document (epub, txt, md, docx, json) and read it. Actions: load, chapters, text, find. 'text' returns the chapter the app will actually synthesize, in pages of 'limit' characters: follow 'next_offset' to continue, and check 'chunks' to see how the app will split it. 'find' reports how many times a quotation occurs (per chapter or whole book) — use it to verify a phrase before anchoring anything to it; the match is literal, not fuzzy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["load", "chapters"] },
+                    "action": { "type": "string", "enum": ["load", "chapters", "text", "find"] },
                     "path": { "type": "string", "description": "Document path (load)" },
-                    "title": { "type": "string", "description": "Book title (load; defaults to the file name)" }
+                    "title": { "type": "string", "description": "Book title (load; defaults to the file name)" },
+                    "chapter": { "type": "string", "description": "Chapter title (text, find). Omit in 'text' to get the chapter catalogue with lengths" },
+                    "offset": { "type": "integer", "description": "text: character offset to start from (default 0)" },
+                    "limit": { "type": "integer", "description": "text: characters per page (default 4000, max 20000)" },
+                    "quote": { "type": "string", "description": "find: the exact text to look for" }
                 },
                 "required": ["action"]
             }
@@ -1952,6 +2103,59 @@ mod tests {
     #[test]
     fn startup_parameters_are_accepted_by_name() {
         assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "device": "cpu" }))).is_ok());
+    }
+
+    #[test]
+    fn text_window_pages_through_a_chapter_in_characters() {
+        let text = "Il vento spinse la porta.";
+        let (first, start, next) = text_window(text, 0, 10);
+        assert_eq!(first, "Il vento s");
+        assert_eq!(start, 0);
+        assert_eq!(next, Some(10));
+
+        let (second, start, next) = text_window(text, 10, 10);
+        assert_eq!(second, "pinse la p");
+        assert_eq!(start, 10);
+        assert_eq!(next, Some(20));
+
+        // Last page: no next offset.
+        let (last, _, next) = text_window(text, 20, 10);
+        assert_eq!(last, "orta.");
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn text_window_counts_characters_not_bytes() {
+        // Accented Italian: "è" is two bytes, one character. A byte-based
+        // window would split it and page at the wrong offsets.
+        let text = "perché è così";
+        let (slice, _, next) = text_window(text, 0, 8);
+        assert_eq!(slice, "perché è");
+        assert_eq!(next, Some(8));
+        let (rest, start, next) = text_window(text, 8, 8);
+        assert_eq!(rest, " così");
+        assert_eq!(start, 8);
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn text_window_past_the_end_returns_nothing_and_says_so() {
+        let (slice, start, next) = text_window("corto", 99, 10);
+        assert!(slice.is_empty());
+        assert_eq!(start, 5);
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn occurrences_are_counted_exactly() {
+        let text = "Il vento. Poi il vento ancora, e il vento.";
+        assert_eq!(count_occurrences(text, "il vento"), 2);
+        assert_eq!(count_occurrences(text, "vento"), 3);
+        assert_eq!(count_occurrences(text, "la pioggia"), 0);
+        // An empty needle matches nothing: never a meaningless count.
+        assert_eq!(count_occurrences(text, ""), 0);
+        // Matches are literal, not case-folded: a mark must point at real text.
+        assert_eq!(count_occurrences(text, "Il vento"), 1);
     }
 
     #[test]
