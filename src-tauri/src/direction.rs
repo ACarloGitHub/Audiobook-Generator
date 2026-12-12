@@ -718,6 +718,56 @@ pub fn segments(text: &str, marks: &[Mark], default_speaker: &str) -> Vec<Segmen
         cursor = end;
     }
     push_gap(cursor, chars.len(), &mut out);
+    tidy(out)
+}
+
+/// Remove segments that would be spoken on their own without saying anything:
+/// punctuation left between two quotations (a lonely closing quote, a dash) and
+/// consecutive segments with the same voice. Both keep the text in reading
+/// order, so nothing is lost — a one-character block would otherwise reach the
+/// engine and come back as seconds of noise.
+fn tidy(segments: Vec<Segment>) -> Vec<Segment> {
+    // Punctuation-only pieces join a neighbour, preferring the one before.
+    let mut merged: Vec<Segment> = Vec::new();
+    let mut carry: Option<Segment> = None;
+    for segment in segments {
+        let speaks = segment.text.chars().any(|c| c.is_alphanumeric());
+        if speaks {
+            if let Some(previous) = carry.take() {
+                // The punctuation came first: it belongs to the segment that follows.
+                let mut segment = segment;
+                segment.text = format!("{}{}", previous.text, segment.text);
+                merged.push(segment);
+            } else {
+                merged.push(segment);
+            }
+        } else {
+            match merged.last_mut() {
+                Some(previous) => previous.text.push_str(&segment.text),
+                None => carry = Some(segment),
+            }
+        }
+    }
+    if let Some(tail) = carry {
+        match merged.last_mut() {
+            Some(previous) => previous.text.push_str(&tail.text),
+            None => merged.push(tail),
+        }
+    }
+
+    // Adjacent segments with the same voice are one segment.
+    let mut out: Vec<Segment> = Vec::new();
+    for segment in merged {
+        match out.last_mut() {
+            Some(previous) if previous.speaker == segment.speaker => {
+                previous.text.push_str(&segment.text);
+                if previous.direction.is_none() {
+                    previous.direction = segment.direction;
+                }
+            }
+            _ => out.push(segment),
+        }
+    }
     out
 }
 
@@ -1352,6 +1402,50 @@ mod tests {
         let index = out.iter().position(|s| s.speaker == "dante").unwrap();
         assert!(out[index].text.contains("vento"));
         assert!(out[index - 1].text.ends_with("secondo "), "{:?}", out);
+    }
+
+    #[test]
+    fn punctuation_between_two_quotations_never_becomes_its_own_block() {
+        // The book wraps the handwritten line in quotes: marking the line leaves
+        // the closing quote alone between two marks, and a one-character block
+        // comes back from the engine as seconds of noise.
+        let text = "Poi lesse: \"L'ultima volta. Portami a casa.\" E chiuse il taccuino.";
+        let marks = vec![Mark {
+            chapter: None,
+            quote: "L'ultima volta. Portami a casa.".into(),
+            occurrence: 1,
+            speaker: Some("nonno".into()),
+            direction: None,
+        }];
+        let out = segments(text, &marks, "narratore");
+        assert!(
+            out.iter().all(|s| s.text.chars().filter(|c| c.is_alphanumeric()).count() > 0),
+            "no silent block: {out:?}"
+        );
+        let rebuilt: String = out.iter().map(|s| s.text.clone()).collect();
+        assert_eq!(rebuilt, text, "nothing may be lost");
+
+        // Two marks of the same speaker with a short narrator gap keep both.
+        let text = "Uno. Il diario. Due. La riga.";
+        let marks = vec![
+            Mark {
+                chapter: None,
+                quote: "Il diario.".into(),
+                occurrence: 1,
+                speaker: Some("nonno".into()),
+                direction: None,
+            },
+            Mark {
+                chapter: None,
+                quote: "La riga.".into(),
+                occurrence: 1,
+                speaker: Some("nonno".into()),
+                direction: None,
+            },
+        ];
+        let out = segments(text, &marks, "narratore");
+        let speakers: Vec<&str> = out.iter().map(|s| s.speaker.as_str()).collect();
+        assert_eq!(speakers, vec!["narratore", "nonno", "narratore", "nonno"], "{out:?}");
     }
 
     #[test]

@@ -834,6 +834,37 @@ fn direction_payload(direction: &crate::direction::Direction) -> Option<String> 
     Some(serde_json::Value::Object(payload).to_string())
 }
 
+/// Drop blocks that would carry no words. The chunker can leave a closing quote
+/// alone at the end of a sentence; a one-character block reaches the engine and
+/// comes back as seconds of noise, which then trips the rate guard. The
+/// punctuation joins its neighbour instead, so nothing is lost.
+fn squash_silent_chunks(chunks: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut carry = String::new();
+    for chunk in chunks {
+        if chunk.chars().any(|c| c.is_alphanumeric()) {
+            if carry.is_empty() {
+                out.push(chunk);
+            } else {
+                out.push(format!("{carry}{chunk}"));
+                carry.clear();
+            }
+        } else {
+            match out.last_mut() {
+                Some(previous) => previous.push_str(&chunk),
+                None => carry.push_str(&chunk),
+            }
+        }
+    }
+    if !carry.is_empty() {
+        match out.last_mut() {
+            Some(previous) => previous.push_str(&carry),
+            None => out.push(carry),
+        }
+    }
+    out
+}
+
 /// Short cursor ids -> the raw control names the server takes, using the list
 /// the loaded bundle declares. One call per segment, cached per server.
 fn raw_controls(handle: &ServerHandle, payload: &str) -> Result<String> {
@@ -1079,7 +1110,11 @@ pub fn synthesize_book(
                             Some(payload) => Some(raw_controls(&handle, &payload)?),
                             None => None,
                         };
-                        for piece in chunker::chunk_text(&segment.text, max_words, max_chars) {
+                        for piece in squash_silent_chunks(chunker::chunk_text(
+                            &segment.text,
+                            max_words,
+                            max_chars,
+                        )) {
                             items.push((
                                 piece,
                                 Some(segment.speaker.clone()),
@@ -1438,6 +1473,23 @@ mod tests {
         let mut broken = request("Ciao", None, None);
         broken.extra.insert("steer".into(), "not json".into());
         assert!(plugin.build_body(&broken, None).get("controls").is_none());
+    }
+
+    #[test]
+    fn a_block_without_words_never_reaches_the_engine() {
+        let chunks = vec![
+            "Il diario dice.".to_string(),
+            "\"".to_string(),
+            "Fine.".to_string(),
+        ];
+        let squashed = squash_silent_chunks(chunks);
+        assert_eq!(squashed.len(), 2, "{squashed:?}");
+        assert_eq!(squashed[0], "Il diario dice.\"");
+        assert!(squashed.iter().all(|c| c.chars().any(|c| c.is_alphanumeric())));
+
+        // A leading punctuation block joins the segment that follows.
+        let squashed = squash_silent_chunks(vec!["«".to_string(), "Ciao.".to_string()]);
+        assert_eq!(squashed, vec!["«Ciao.".to_string()]);
     }
 
     #[test]

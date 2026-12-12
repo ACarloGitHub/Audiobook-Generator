@@ -639,6 +639,9 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                         "WARNING: engine '{engine}' needs the transcript of the reference audio for good quality; ask the user for it and set reference_transcript."
                     ));
                 }
+                if let Some(note) = language_note(&engine, s.language.as_deref()) {
+                    notes.push(note);
+                }
             }
             session_save(&s)?;
             Ok(serde_json::to_string_pretty(&serde_json::json!({
@@ -1587,6 +1590,8 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 .and_then(|v| v.as_str())
                 .map(String::from)
                 .or(s.language.clone());
+            // Computed before `language` is moved into the job parameters.
+            let job_language_note = language_note(&engine, language.as_deref());
             let reference = args
                 .get("reference_audio")
                 .and_then(|v| v.as_str())
@@ -1655,10 +1660,14 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
             }
 
             let output_dir_resp = output_dir.clone();
-            Ok(format!(
+            let mut message = format!(
                 "Generation started (job_id: {job_id}, pid: {pid}). Output: {}. Poll with: generate action=status, job_id=\"{job_id}\". Stop with: generate action=stop, job_id=\"{job_id}\".",
                 output_dir_resp.display()
-            ))
+            );
+            if let Some(note) = job_language_note {
+                message.push_str(&format!("\n{note}"));
+            }
+            Ok(message)
         }
         other => bail!("unknown generate action '{other}'"),
     }
@@ -1969,6 +1978,29 @@ fn engine_specific_keys(engine: &str) -> &'static [&'static str] {
     } else {
         &[]
     }
+}
+
+/// Engines that accept a language for the synthesis itself. Same rule the
+/// Configuration panel follows (AGENTS.md): Qwen3-TTS (`--lang`), Audio8 (hint)
+/// and ZONOS3-Mini (official `language` field) take one; OuteTTS and VoxCPM2
+/// auto-detect and must not be given one.
+fn engine_takes_language(engine: &str) -> bool {
+    engine.starts_with("Qwen3-TTS") || engine.starts_with("Audio8") || engine.starts_with("ZONOS3")
+}
+
+/// The warning we owe the caller when an engine that can be told the language
+/// is run without one: guessing is what produced an unintelligible reference
+/// before, and silence about it is worse than the guess.
+fn language_note(engine: &str, language: Option<&str>) -> Option<String> {
+    if !engine_takes_language(engine) {
+        return None;
+    }
+    if language.map(|l| !l.trim().is_empty()).unwrap_or(false) {
+        return None;
+    }
+    Some(format!(
+        "WARNING: engine '{engine}' accepts an explicit synthesis language and none is set; set language (e.g. \"Italian\") so the engine does not have to guess"
+    ))
 }
 
 /// Check a parameter payload before it reaches the engine.
@@ -2525,8 +2557,15 @@ async fn main() -> Result<()> {
             if s.out.as_os_str().is_empty() {
                 bail!("--out is required");
             }
+            let note = language_note(&s.engine, s.language.as_deref());
             let path = run_synthesize(s).await?;
-            println!("{}", serde_json::json!({ "output": path.to_string_lossy() }));
+            match note {
+                Some(note) => println!(
+                    "{}",
+                    serde_json::json!({ "output": path.to_string_lossy(), "warnings": [note] })
+                ),
+                None => println!("{}", serde_json::json!({ "output": path.to_string_lossy() })),
+            }
             Ok(())
         }
         _ => {
@@ -2645,6 +2684,28 @@ mod tests {
         assert_eq!(count_occurrences(text, ""), 0);
         // Matches are literal, not case-folded: a mark must point at real text.
         assert_eq!(count_occurrences(text, "Il vento"), 1);
+    }
+
+    #[test]
+    fn a_language_the_engine_accepts_is_never_left_implicit() {
+        // Engines that take a language: Qwen, Audio8, Zonos. Without one, the
+        // caller is told; with one, silence.
+        for engine in [
+            "Qwen3-TTS-12Hz-0.6B-CustomVoice",
+            "Audio8-TTS-Realistic Q8_0",
+            "ZONOS3-Mini",
+        ] {
+            let note = language_note(engine, None).expect("a missing language must be reported");
+            assert!(note.contains(engine), "{note}");
+            assert!(language_note(engine, Some("Italian")).is_none());
+            assert!(
+                language_note(engine, Some("   ")).is_some(),
+                "an empty language is the same as none"
+            );
+        }
+        // Engines that auto-detect must never be nagged about a language.
+        assert!(language_note("OuteTTS-1.0-0.6B", None).is_none());
+        assert!(language_note("VoxCPM2 F16", None).is_none());
     }
 
     #[test]
