@@ -49,6 +49,12 @@ pub fn load_from(path: &Path) -> Vec<BookRecord> {
     file.books
 }
 
+/// Serializes the read-modify-write of the registry. Two callers at once (a
+/// generation thread and the Recovery panel scan, or two tests in parallel)
+/// would otherwise lose each other's books: both load, both save, the last one
+/// wins.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn load() -> Vec<BookRecord> {
     load_from(&registry_path())
 }
@@ -70,6 +76,7 @@ fn save(records: &[BookRecord]) -> Result<()> {
 
 /// Add or refresh a book in the registry (keyed by absolute `book_dir`).
 pub fn register(book_dir: &Path, engine_id: Option<&str>) {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let book_dir = std::fs::canonicalize(book_dir).unwrap_or_else(|_| book_dir.to_path_buf());
     let book_title = book_dir
         .file_name()
@@ -90,6 +97,7 @@ pub fn register(book_dir: &Path, engine_id: Option<&str>) {
 /// left (all failed chunks retried and merged), so the registry only keeps
 /// books with errors or pending merges.
 pub fn remove(book_dir: &Path) {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let book_dir = std::fs::canonicalize(book_dir).unwrap_or_else(|_| book_dir.to_path_buf());
     let mut records = load();
     records.retain(|r| r.book_dir != book_dir);
