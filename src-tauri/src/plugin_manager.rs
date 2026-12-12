@@ -394,26 +394,32 @@ impl PluginManager {
 
 const ENGINE_REGISTRY_JSON: &str = include_str!("../engine_registry.json");
 
-fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json::Value> {
-    let engine_key = if engine_id.starts_with("Qwen3-TTS") {
-        "qwen3tts"
+/// Registry key of the engine behind a variant name
+/// ("ZONOS3-Mini" -> "zonos3"). None for names we do not ship.
+pub fn engine_key(engine_id: &str) -> Option<&'static str> {
+    if engine_id.starts_with("Qwen3-TTS") {
+        Some("qwen3tts")
     } else if engine_id.starts_with("OuteTTS") {
-        "outetts"
+        Some("outetts")
     } else if engine_id.starts_with("VoxCPM2") {
-        "voxcpm2"
+        Some("voxcpm2")
     } else if engine_id.starts_with("Audio8") {
-        "audio8"
+        Some("audio8")
     } else if engine_id.starts_with("ZONOS3") {
-        "zonos3"
+        Some("zonos3")
     } else {
-        return serde_json::Map::new();
-    };
+        None
+    }
+}
 
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON) else {
-        return serde_json::Map::new();
-    };
+fn registry_engine(engine_id: &str) -> Option<serde_json::Value> {
+    let key = engine_key(engine_id)?;
+    let raw = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON).ok()?;
+    raw.get("engines")?.get(key).cloned()
+}
 
-    let Some(engine) = raw.get("engines").and_then(|e| e.get(engine_key)) else {
+fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json::Value> {
+    let Some(engine) = registry_engine(engine_id) else {
         return serde_json::Map::new();
     };
 
@@ -430,6 +436,34 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
     }
 
     params
+}
+
+/// Startup parameters (chosen before the engine starts) the registry declares
+/// for an engine: e.g. ZONOS3's `device` (auto/gpu/cpu) and `voice_mode`.
+/// Only engines whose `mode_specific_params` are user-facing return entries;
+/// for the others that block describes modes, not parameters, and is ignored.
+pub fn startup_params(engine_id: &str) -> serde_json::Map<String, serde_json::Value> {
+    let Some(engine) = registry_engine(engine_id) else {
+        return serde_json::Map::new();
+    };
+    let Some(block) = engine.get("mode_specific_params").and_then(|p| p.as_object()) else {
+        return serde_json::Map::new();
+    };
+    let mut out = serde_json::Map::new();
+    for (name, spec) in block {
+        let user_facing = spec
+            .get("type")
+            .and_then(|t| t.as_str())
+            .map(|t| {
+                matches!(t, "string" | "int" | "float" | "bool")
+                    && spec.get("options").is_some()
+            })
+            .unwrap_or(false);
+        if user_facing {
+            out.insert(name.clone(), spec.clone());
+        }
+    }
+    out
 }
 
 fn read_outetts_char_limit() -> u32 {
@@ -1025,5 +1059,58 @@ mod audio8_registry_tests {
         let d = defaults_for("Audio8-TTS-Realistic Q8_0");
         assert!(d.needs_reference_transcript);
         assert_eq!(d.chunk_max_chars, 400);
+    }
+
+    #[test]
+    fn engine_key_maps_every_shipped_variant() {
+        assert_eq!(engine_key("Qwen3-TTS-12Hz-0.6B-Base"), Some("qwen3tts"));
+        assert_eq!(engine_key("OuteTTS-0.6B"), Some("outetts"));
+        assert_eq!(engine_key("VoxCPM2 F16"), Some("voxcpm2"));
+        assert_eq!(engine_key("Audio8-TTS-Realistic Q8_0"), Some("audio8"));
+        assert_eq!(engine_key("ZONOS3-Mini"), Some("zonos3"));
+        assert_eq!(engine_key("Voxtral-TTS-4B-q4"), None);
+    }
+
+    #[test]
+    fn startup_params_only_expose_real_parameters() {
+        // ZONOS3 declares user-facing startup parameters: the backend and the
+        // voice mode. The other engines' `mode_specific_params` describe modes,
+        // not parameters, so they must not leak into the list.
+        let zonos = startup_params("ZONOS3-Mini");
+        assert!(zonos.contains_key("device"), "keys: {:?}", zonos.keys());
+        assert!(zonos.contains_key("voice_mode"));
+
+        assert!(startup_params("Qwen3-TTS-12Hz-0.6B-Base").is_empty());
+        assert!(startup_params("Audio8-TTS-Realistic Q8_0").is_empty());
+        assert!(startup_params("Unknown-Engine").is_empty());
+    }
+
+    #[test]
+    fn zonos_parameters_keep_the_ranges_the_engine_declares() {
+        let params = defaults_for("ZONOS3-Mini").generation;
+        let max_tokens = params.get("max_tokens").expect("max_tokens missing");
+        assert_eq!(max_tokens.get("min").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(max_tokens.get("max").and_then(|v| v.as_u64()), Some(2000));
+
+        let headroom = params.get("headroom_db").expect("headroom_db missing");
+        assert_eq!(headroom.get("max").and_then(|v| v.as_f64()), Some(24.0));
+    }
+
+    #[test]
+    fn voxtral_is_retired_and_not_shipped() {
+        let raw: serde_json::Value =
+            serde_json::from_str(ENGINE_REGISTRY_JSON).expect("registry must parse");
+        let engines = raw.get("engines").and_then(|e| e.as_object()).expect("engines");
+        assert!(!engines.contains_key("voxtral"), "voxtral must not be an active engine");
+        let retired = raw
+            .get("retired_engines")
+            .and_then(|e| e.as_object())
+            .expect("retired_engines");
+        let entry = retired.get("voxtral").expect("voxtral must be listed as retired");
+        let reason = entry.get("reason").and_then(|r| r.as_str()).unwrap_or_default();
+        assert!(
+            reason.contains("CC BY-NC"),
+            "the reason must state the licence that excluded it: {reason}"
+        );
     }
 }

@@ -19,7 +19,7 @@
 use anyhow::{bail, Context, Result};
 use audiobook_generator_lib::base_plugin::{BaseTTSPlugin, SynthesizeRequest};
 use audiobook_generator_lib::plugin_manager::{
-    defaults_for, Audio8Paths, PluginManager, QwenPaths, VoxCpm2Paths,
+    defaults_for, startup_params, Audio8Paths, PluginManager, QwenPaths, VoxCpm2Paths, ZonosPaths,
 };
 use audiobook_generator_lib::{chunker, config, gpu_guard, input, merger, recovery, utils};
 use serde::{Deserialize, Serialize};
@@ -196,6 +196,15 @@ fn create_plugin(engine_id: &str) -> Option<Arc<dyn audiobook_generator_lib::bas
         );
         if audio8.is_installed() {
             return Some(Arc::new(audio8));
+        }
+    }
+    if engine_id.starts_with("ZONOS3") {
+        let zonos = plugins::zonos3::ZonosPlugin::new(
+            ZonosPaths::from_app_data(&config::paths::storage_dir()),
+            engine_id,
+        );
+        if zonos.is_installed() {
+            return Some(Arc::new(zonos));
         }
     }
     None
@@ -505,7 +514,7 @@ fn refresh_job_liveness(state: &mut JobState) {
 // Tools
 // ---------------------------------------------------------------------
 
-fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
+async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("set");
     match action {
         "list_engines" => {
@@ -555,6 +564,14 @@ fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<String
                 .and_then(|v| v.as_str())
                 .context("missing 'engine'")?;
             let d = defaults_for(engine);
+            let startup = startup_params(engine);
+            let session = session_load();
+            let device = args
+                .get("device")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| session.params.get("device").cloned());
+            let voice_design = voice_design_block(engine, device).await;
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "engine": d.engine_id,
                 "chunk_max_chars": d.chunk_max_chars,
@@ -562,6 +579,9 @@ fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<String
                 "voice_cloning": d.voice_cloning,
                 "needs_reference_transcript": d.needs_reference_transcript,
                 "generation_parameters": d.generation,
+                "startup_parameters": startup,
+                "voice_design": voice_design,
+                "how_to_set": "configure action=set with params as an object of name -> value; voice-design doses go in params.steer as a JSON object of cursor id -> number",
             }))?)
         }
         "set" => {
@@ -594,6 +614,12 @@ fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<String
                 s.output_dir = Some(v.to_string());
             }
             if let Some(obj) = args.get("params").and_then(|v| v.as_object()) {
+                let engine_for_validation = s
+                    .engine
+                    .clone()
+                    .or_else(|| args.get("engine").and_then(|v| v.as_str()).map(String::from))
+                    .context("missing 'engine': set it before sending parameters")?;
+                validate_parameter_payload(&engine_for_validation, obj)?;
                 merge_params(&mut s.params, obj);
             }
             if let Some(engine) = s.engine.clone() {
@@ -709,6 +735,7 @@ async fn tool_synthesize(args: &serde_json::Value) -> Result<String> {
         .context("missing 'output_path'")?;
     let mut extra = s.params.clone();
     if let Some(obj) = args.get("extra").and_then(|v| v.as_object()) {
+        validate_parameter_payload(&engine, obj)?;
         merge_params(&mut extra, obj);
     }
     inject_transcript(&engine, s.reference_transcript.as_deref(), &mut extra);
@@ -951,6 +978,7 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 .unwrap_or(1000);
             let mut extra = s.params.clone();
             if let Some(obj) = args.get("extra").and_then(|v| v.as_object()) {
+                validate_parameter_payload(&engine, obj)?;
                 merge_params(&mut extra, obj);
             }
             inject_transcript(&engine, s.reference_transcript.as_deref(), &mut extra);
@@ -1265,7 +1293,7 @@ async fn tool_recover(args: &serde_json::Value) -> Result<String> {
 async fn dispatch_tool(pm: &PluginManager, name: &str, args: &serde_json::Value) -> Result<String> {
     match name {
         "get_status" => Ok(serde_json::to_string_pretty(&status_json(pm))?),
-        "configure" => tool_configure(pm, args),
+        "configure" => tool_configure(pm, args).await,
         "synthesize" => tool_synthesize(args).await,
         "book" => tool_book(args),
         "generate" => tool_generate(args).await,
@@ -1305,6 +1333,172 @@ fn parse_kv(pairs: &[String]) -> HashMap<String, String> {
 }
 
 // ---------------------------------------------------------------------
+// Parameter validation
+// ---------------------------------------------------------------------
+
+/// Keys the engine plugins read on their own, outside the registry parameter
+/// list (reference transcripts, style instructions, the voice-design doses).
+fn engine_specific_keys(engine: &str) -> &'static [&'static str] {
+    if engine.starts_with("Qwen3-TTS") {
+        &["ref_text", "instruct"]
+    } else if engine.starts_with("OuteTTS") {
+        &["speaker", "speaker_json"]
+    } else if engine.starts_with("VoxCPM2") {
+        &["prompt_text"]
+    } else if engine.starts_with("ZONOS3") {
+        &["steer"]
+    } else {
+        &[]
+    }
+}
+
+/// Check a parameter payload before it reaches the engine.
+///
+/// An unknown name used to be dropped silently by the plugins, which is the
+/// worst possible answer for an agent that cannot listen to the result: it
+/// would believe it changed something. Ranges are enforced only where the
+/// registry declares both ends; the voice-design doses are range-checked by the
+/// engine plugin, which is the only place that knows the loaded bundle.
+fn validate_parameter_payload(
+    engine: &str,
+    params: &serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    if params.is_empty() {
+        return Ok(());
+    }
+    let defaults = defaults_for(engine);
+    let mut accepted: Vec<String> = defaults.generation.keys().cloned().collect();
+    let mut startup: Vec<String> = startup_params(engine).keys().cloned().collect();
+    accepted.append(&mut startup);
+    accepted.extend(engine_specific_keys(engine).iter().map(|k| k.to_string()));
+    accepted.sort();
+    accepted.dedup();
+
+    for (name, value) in params {
+        if !accepted.iter().any(|a| a == name) {
+            bail!(
+                "unknown parameter '{name}' for engine '{engine}'; accepted parameters: {}",
+                accepted.join(", ")
+            );
+        }
+
+        if name == "steer" {
+            let raw = value
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value.to_string());
+            let parsed: serde_json::Value = serde_json::from_str(&raw).with_context(|| {
+                format!(
+                    "steer must be a JSON object of cursor id -> number, e.g. {{\"identity.gender\": 2}}; got: {raw}"
+                )
+            })?;
+            let Some(obj) = parsed.as_object() else {
+                bail!(
+                    "steer must be a JSON object of cursor id -> number, e.g. {{\"identity.gender\": 2}}; got: {raw}"
+                );
+            };
+            for (cursor, dose) in obj {
+                if !dose.is_number() {
+                    bail!("voice-design cursor '{cursor}' must be a number, got {dose}");
+                }
+            }
+            continue;
+        }
+
+        let Some(spec) = defaults.generation.get(name) else {
+            continue;
+        };
+        let min = spec.get("min").and_then(|v| v.as_f64());
+        let max = spec.get("max").and_then(|v| v.as_f64());
+        let (Some(min), Some(max)) = (min, max) else {
+            continue;
+        };
+        let raw = value
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| value.to_string());
+        let raw = raw.trim();
+        let number: f64 = raw.parse().with_context(|| {
+            format!("parameter '{name}' must be a number in {min}..{max}; got '{raw}'")
+        })?;
+        if number < min || number > max {
+            bail!(
+                "parameter '{name}' = {number} is out of range: accepted range {min}..{max} (values outside it cannot be predicted without listening)"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The voice-design block returned by `configure action=get_parameters`.
+///
+/// The control list is never copied into our files: it is read from the running
+/// engine (`GET /v2/controls`), which is the only authority on the bundle the
+/// user actually has. When the engine cannot be reached the ordinary parameters
+/// are still returned, with voice design marked unavailable and the reason.
+async fn voice_design_block(engine: &str, device: Option<String>) -> serde_json::Value {
+    if !engine.starts_with("ZONOS3") {
+        return serde_json::json!({
+            "available": false,
+            "reason": "this engine declares no voice-design controls"
+        });
+    }
+    let plugin = audiobook_generator_lib::plugins::zonos3::ZonosPlugin::new(
+        ZonosPaths::from_app_data(&config::paths::storage_dir()),
+        engine,
+    );
+    if !plugin.is_installed() {
+        return serde_json::json!({
+            "available": false,
+            "reason": "the ZONOS3-Mini model files are not installed"
+        });
+    }
+    if !plugin.steer_installed() {
+        return serde_json::json!({
+            "available": false,
+            "reason": "the voice-design bundle (steer.gguf, 205 KB) is not installed; download \"ZONOS3-Mini voice design\" in the Models panel"
+        });
+    }
+    if let Err(e) = ensure_no_concurrent_job() {
+        return serde_json::json!({
+            "available": false,
+            "reason": format!("controls cannot be read while a job runs: {e}")
+        });
+    }
+    let device = device.unwrap_or_else(|| "auto".to_string());
+    let device_for_task = device.clone();
+    let result = tokio::task::spawn_blocking(move || plugin.voice_controls(&device_for_task))
+        .await
+        .unwrap_or_else(|e| {
+            Err(anyhow::anyhow!("voice-design task panicked: {e}"))
+        });
+    match result {
+        Ok(ui) => {
+            let mut block = match ui {
+                serde_json::Value::Object(map) => serde_json::Value::Object(map),
+                other => serde_json::json!({ "raw": other }),
+            };
+            if let Some(obj) = block.as_object_mut() {
+                obj.insert("available".into(), serde_json::json!(true));
+                obj.insert(
+                    "source".into(),
+                    serde_json::json!(
+                        "GET /v2/controls on the running engine (not copied from our files); \
+                         each control carries id, label, group, range and safe range"
+                    ),
+                );
+                obj.insert("device".into(), serde_json::json!(device));
+            }
+            block
+        }
+        Err(e) => serde_json::json!({
+            "available": false,
+            "reason": format!("the engine could not report its controls: {e:#}")
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------
 // MCP server (newline-delimited JSON-RPC over stdio)
 // ---------------------------------------------------------------------
 
@@ -1317,7 +1511,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "configure",
-            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set.",
+            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set. get_parameters also reports the startup parameters (e.g. device gpu/cpu) and, for engines that offer one, a 'voice_design' block listing the voice-design cursors the engine declares, each with id, label, group, range and safe range: read that block BEFORE trying to shape a voice, and send the doses in params.steer as a JSON object of cursor id -> number. Unknown parameter names and out-of-range values are rejected with the accepted range.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1325,10 +1519,11 @@ fn mcp_tools() -> serde_json::Value {
                     "engine": { "type": "string", "description": "Engine id (see list_engines)" },
                     "voice": { "type": "string", "description": "Preset voice id (see list_voices)" },
                     "language": { "type": "string" },
+                    "device": { "type": "string", "description": "get_parameters only: gpu or cpu, used when the engine must be started to read its voice-design controls" },
                     "reference_audio": { "type": "string", "description": "Path to a reference WAV for voice cloning" },
                     "reference_transcript": { "type": "string", "description": "Transcript TEXT of the reference audio (NOT a file path — write the actual words spoken in the reference audio). Required by some engines for good quality voice cloning." },
                     "output_dir": { "type": "string", "description": "Default output folder for generate" },
-                    "params": { "type": "object", "description": "Engine parameters as key/value, e.g. {\"temperature\": \"0.7\"}" }
+                    "params": { "type": "object", "description": "Engine parameters as key/value, e.g. {\"temperature\": \"0.7\"}; voice-design doses go in \"steer\" as a JSON object of cursor id -> number" }
                 },
                 "required": ["action"]
             }
@@ -1554,6 +1749,22 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
         })
         .await
         .context("synthesis task panicked")??
+    } else if params.engine.starts_with("ZONOS3") {
+        let paths = ZonosPaths::from_app_data(&config::paths::storage_dir());
+        let engine_c = params.engine.clone();
+        let epub = PathBuf::from(&params.epub);
+        let out = PathBuf::from(&params.output_dir);
+        tokio::task::spawn_blocking(move || {
+            let p = audiobook_generator_lib::plugins::zonos3::ZonosPlugin::new(paths, &engine_c);
+            audiobook_generator_lib::plugins::zonos3::synthesize_book(
+                &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
+                params.voice.as_deref(), params.language.as_deref(),
+                params.reference.as_deref(), params.only.as_deref(),
+                &params.extra, Some(cb),
+            )
+        })
+        .await
+        .context("synthesis task panicked")??
     } else {
         bail!("engine '{}' does not support book generation", params.engine);
     };
@@ -1663,6 +1874,14 @@ async fn main() -> Result<()> {
             if s.engine.is_empty() {
                 bail!("--engine is required");
             }
+            if !s.extra.is_empty() {
+                let as_json: serde_json::Map<String, serde_json::Value> = s
+                    .extra
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                    .collect();
+                validate_parameter_payload(&s.engine, &as_json)?;
+            }
             if s.out.as_os_str().is_empty() {
                 bail!("--out is required");
             }
@@ -1674,5 +1893,84 @@ async fn main() -> Result<()> {
             print_usage();
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn as_map(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn accepts_a_parameter_the_registry_declares() {
+        let params = as_map(json!({ "temperature": 0.75, "topk": "80" }));
+        assert!(validate_parameter_payload("ZONOS3-Mini", &params).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_misspelled_parameter_and_names_the_accepted_ones() {
+        let params = as_map(json!({ "temp": 0.9 }));
+        let err = validate_parameter_payload("ZONOS3-Mini", &params)
+            .expect_err("a misspelled parameter must not be accepted");
+        let msg = format!("{err}");
+        assert!(msg.contains("unknown parameter 'temp'"), "{msg}");
+        assert!(msg.contains("temperature"), "the accepted names must be listed: {msg}");
+    }
+
+    #[test]
+    fn rejects_a_value_outside_the_declared_range_and_names_the_range() {
+        let params = as_map(json!({ "max_tokens": 5000 }));
+        let err = validate_parameter_payload("ZONOS3-Mini", &params)
+            .expect_err("an out-of-range value must be rejected");
+        let msg = format!("{err}");
+        assert!(msg.contains("max_tokens"), "{msg}");
+        assert!(msg.contains("1..2000"), "the accepted range must be named: {msg}");
+    }
+
+    #[test]
+    fn accepts_the_edges_of_a_declared_range() {
+        assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "max_tokens": 1 }))).is_ok());
+        assert!(
+            validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "max_tokens": 2000 })))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn parameters_without_a_declared_range_are_left_to_the_engine() {
+        // Zyphra declares no min/max for the sampler knobs: we accept the value
+        // instead of inventing a range.
+        assert!(
+            validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "temperature": 4.2 }))).is_ok()
+        );
+    }
+
+    #[test]
+    fn startup_parameters_are_accepted_by_name() {
+        assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "device": "cpu" }))).is_ok());
+    }
+
+    #[test]
+    fn steer_must_be_a_json_object_of_numbers() {
+        let err = validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "steer": "not json" })))
+            .expect_err("malformed steer must be rejected");
+        assert!(format!("{err}").contains("steer must be a JSON object"), "{err}");
+
+        let err = validate_parameter_payload(
+            "ZONOS3-Mini",
+            &as_map(json!({ "steer": { "identity.gender": "loud" } })),
+        )
+        .expect_err("a non-numeric dose must be rejected");
+        assert!(format!("{err}").contains("must be a number"), "{err}");
+
+        assert!(validate_parameter_payload(
+            "ZONOS3-Mini",
+            &as_map(json!({ "steer": { "identity.gender": 2 } }))
+        )
+        .is_ok());
     }
 }

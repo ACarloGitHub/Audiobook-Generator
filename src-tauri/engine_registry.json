@@ -1,6 +1,6 @@
 {
   "version": "1.7.0",
-  "last_verified": "2026-12-02",
+  "last_verified": "2026-12-08",
   "engines": {
     "qwen3tts": {
       "display_name": "Qwen3-TTS",
@@ -1101,147 +1101,6 @@
       ],
       "notes": "Voice cloning only: without a reference recording the model invents a new voice on every call, which is unusable for a book, so the plugin always requires a reference plus its transcript. The engine reproduces the reference's speaking pace and pauses, so the audio length depends on the narrator, not on the text alone; use a 10-30 s continuous recording with about 20-30 spoken words, because pauses in the sample are copied and a longer sample eats the 2048-token context. audio.cpp exposes no repetition-penalty knob in this family; loop tests on 2026-11-01 showed the observed incoherences came from the internal text chunker, not from the sampler. Not yet exercised: Linux/macOS builds, 30 s reference with a 400-char block (context budget), streaming mode."
     },
-    "voxtral": {
-      "display_name": "Voxtral TTS 4B",
-      "license": "Apache-2.0",
-      "languages": [
-        "English",
-        "French",
-        "German",
-        "Spanish",
-        "Italian",
-        "Portuguese",
-        "Dutch",
-        "Hindi",
-        "Arabic"
-      ],
-      "voice_cloning": false,
-      "voice_cloning_type": "preset_only",
-      "preset_voices": [
-        "casual_female",
-        "casual_male",
-        "neutral_female",
-        "neutral_male",
-        "cheerful_female",
-        "fr_female",
-        "fr_male",
-        "de_female",
-        "de_male",
-        "es_female",
-        "es_male",
-        "it_female",
-        "it_male",
-        "pt_female",
-        "pt_male",
-        "nl_female",
-        "nl_male",
-        "hi_female",
-        "hi_male",
-        "ar_male"
-      ],
-      "runtime": "voxtral-mini-realtime-rs (custom Rust binary, ggml-based)",
-      "runtime_repo": "https://github.com/TrevorS/voxtral-mini-realtime-rs",
-      "runtime_help": "Single voxtral CLI binary: ./voxtral speak --text '...' --voice it_female --gguf model.gguf",
-      "architecture": "Ministral 3B backbone (26 layers) + flow-matching DiT head (3 layers) + codec decoder (8 transformer + 5 conv layers)",
-      "sample_rate": null,
-      "max_input_tokens": null,
-      "variants": [
-        {
-          "name": "Voxtral-TTS-4B-q4",
-          "size": "4B",
-          "mode": "preset_voice",
-          "description": "Mistral Voxtral 4B TTS with 20 preset voices across 9 languages (Italian: it_female, it_male)",
-          "supported_modes": [
-            "Preset Voice"
-          ],
-          "char_limit_recommended": 500,
-          "char_limit_max": 1000,
-          "requires_speaker_reference": false,
-          "gguf_repo": "TrevorJS/voxtral-tts-q4-gguf",
-          "files": [
-            {
-              "name": "model",
-              "filename": "voxtral-tts-q4.gguf",
-              "quants": {
-                "Q4_0": {
-                  "size_mb": 2670,
-                  "url": "https://huggingface.co/TrevorJS/voxtral-tts-q4-gguf/resolve/main/voxtral-tts-q4.gguf"
-                }
-              }
-            }
-          ]
-        }
-      ],
-      "shared_files": [
-        {
-          "name": "tokenizer",
-          "description": "Tekken BPE tokenizer for Voxtral TTS",
-          "filename": "tekken.json",
-          "url": "https://huggingface.co/TrevorJS/voxtral-tts-q4-gguf/resolve/main/tekken.json",
-          "size_mb": 15
-        },
-        {
-          "name": "voice_embeddings",
-          "description": "20 voice preset embeddings",
-          "filename_pattern": "voice_embedding/*.safetensors",
-          "url": "https://huggingface.co/TrevorJS/voxtral-tts-q4-gguf/tree/main/voice_embedding",
-          "size_kb_each": "50-200"
-        }
-      ],
-      "parameters": {
-        "euler_steps": {
-          "type": "int",
-          "default": 8,
-          "min": 3,
-          "max": 16,
-          "step": 1,
-          "description": "Flow-matching Euler steps. 8=high quality, 3=real-time"
-        },
-        "voice": {
-          "type": "string",
-          "default": "it_female",
-          "options": [
-            "casual_female",
-            "casual_male",
-            "neutral_female",
-            "neutral_male",
-            "cheerful_female",
-            "fr_female",
-            "fr_male",
-            "de_female",
-            "de_male",
-            "es_female",
-            "es_male",
-            "it_female",
-            "it_male",
-            "pt_female",
-            "pt_male",
-            "nl_female",
-            "nl_male",
-            "hi_female",
-            "hi_male",
-            "ar_male"
-          ],
-          "description": "Preset voice name"
-        },
-        "seed": {
-          "type": "int",
-          "default": -1,
-          "description": "Random seed (-1 = random)"
-        }
-      },
-      "mode_specific_params": {},
-      "install_requirements": {
-        "voxtral_cli": "REQUIRED — custom Rust binary, no prebuilt releases. Must compile from source.",
-        "additional_dlls": []
-      },
-      "sources": [
-        "https://huggingface.co/TrevorJS/voxtral-tts-q4-gguf (270 downloads/month, Apache-2.0)",
-        "https://huggingface.co/mistralai/Voxtral-4B-TTS-2603 (upstream Mistral model)",
-        "https://github.com/TrevorS/voxtral-mini-realtime-rs (custom Rust runtime, ggml-based)"
-      ],
-      "notes": "Italian supported (it_female, it_male voices). No voice cloning — preset voices only. Custom Rust runtime (not llama.cpp). Larger model (4B, 2.7GB Q4). 9 languages including Italian. High quality but requires custom runtime compilation."
-    },
     "zonos3": {
       "display_name": "ZONOS3-Mini",
       "license": "Apache-2.0",
@@ -1588,7 +1447,7 @@
           "filename": "steer.gguf",
           "size_kb": 205,
           "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/steer.gguf",
-          "note": "Voice-design bundle: 25 controls in 6 groups (Who, Accent, Texture, Room, Delivery, Mood) served by GET /v2/controls. Optional: without the file the section is hidden and generation is unchanged."
+          "note": "Voice-design bundle: 25 controls in 6 groups (Who, Accent, Texture, Room, Delivery, Mood) served by GET /v2/controls. Optional: without the file the section is hidden and generation is unchanged. The control list (ids, groups, ranges, safe ranges) is NEVER duplicated in this file or in the CLI: the app and abg-cli both read it from the running engine, because users may have different bundles."
         }
       ],
       "voices_bundle": {
@@ -2068,6 +1927,12 @@
       "display_name": "NeuTTS Air",
       "reason": "English-only, mandatory Perth watermark on all output, requires espeak-ng as external dependency. Never integrated in the app; removed from the active registry on 2026-07-23 by owner's decision.",
       "retired_date": "2026-07-23"
+    },
+    "voxtral": {
+      "display_name": "Voxtral TTS 4B",
+      "license": "CC-BY-NC-4.0 (model weights)",
+      "reason": "Excluded on 2026-07-19 after reading the official model card mistralai/Voxtral-4B-TTS-2603: the weights are CC BY-NC 4.0 (the reference voices come from CC BY-NC datasets), so they cannot ship with a commercial product. 'Apache-2.0' referred only to the third-party runtime voxtral-mini-realtime-rs, a custom Rust binary with no prebuilt releases. No code was ever written; removed from the active engine list on 2026-12-08 so the registry states only what the app ships. Technical data preserved in git history.",
+      "retired_date": "2026-12-08"
     }
   },
   "notes": {
@@ -2078,7 +1943,7 @@
       "outetts": "ready for integration — needs Rust plugin that uses llama-server + DAC ONNX",
       "chatterbox": "ready for integration — needs codec.cpp compilation (same effort as qwentts.cpp)",
       "neuttsair": "ready for integration — needs espeak-ng as bundled dependency (Windows) or system package (Linux/macOS)",
-      "voxtral": "lowest priority — needs custom Rust runtime compilation, larger 4B model, no voice cloning"
+      "voxtral": "retired 2026-12-08: never implemented (weights are CC BY-NC 4.0, and the runtime was a third-party custom Rust binary). See retired_engines.voxtral."
     }
   }
 }
