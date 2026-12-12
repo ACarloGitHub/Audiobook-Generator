@@ -107,7 +107,7 @@ fn first_occurrence() -> usize {
 
 /// A direction expressed in one engine's own terms. Which field is legal
 /// depends on the engine the document declares; the validator enforces it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Direction {
     /// ZONOS3-Mini: doses on the cursors the engine declares, e.g. {"gender": 2}.
     #[serde(default)]
@@ -627,6 +627,268 @@ pub fn split_legacy(doc: &DirectionDocument) -> (CastFile, Vec<ChapterMarks>) {
     (cast, chapters)
 }
 
+// ---------------------------------------------------------------------------
+// Execution: turning marks into segments the engines can speak
+// ---------------------------------------------------------------------------
+
+/// A character with its voice already resolved against the archive.
+#[derive(Debug, Clone, Default)]
+pub struct Speaker {
+    pub id: String,
+    pub voice: Option<String>,
+    pub reference_audio: Option<String>,
+    pub direction: Option<Direction>,
+}
+
+/// Everything one generation needs to speak a book with several voices.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    pub default_speaker: String,
+    pub speakers: std::collections::HashMap<String, Speaker>,
+    pub chapters: std::collections::HashMap<String, Vec<Mark>>,
+}
+
+impl Plan {
+    pub fn speaker(&self, id: &str) -> Option<&Speaker> {
+        self.speakers.get(id)
+    }
+    pub fn marks_for(&self, chapter: &str) -> &[Mark] {
+        self.chapters
+            .get(chapter)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+/// One stretch of a chapter with a single voice: the unit the engine speaks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub text: String,
+    pub speaker: String,
+    pub direction: Option<Direction>,
+}
+
+/// Cut a chapter at its marks. Every mark covers its quotation with exactly that
+/// speaker; everything outside a mark belongs to `default_speaker`. Two marks
+/// whose quotations overlap cannot both be honoured: the later one is skipped,
+/// because guessing which wins would produce a voice nobody asked for.
+pub fn segments(text: &str, marks: &[Mark], default_speaker: &str) -> Vec<Segment> {
+    let mut spans: Vec<(usize, usize, &Mark)> = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    for mark in marks {
+        let quote: Vec<char> = mark.quote.chars().collect();
+        if quote.is_empty() {
+            continue;
+        }
+        let Some((start, _)) = quote_range(&chars, &quote, mark.occurrence) else {
+            continue;
+        };
+        let end = start + quote.len();
+        if spans.iter().any(|(s, e, _)| start < *e && *s < end) {
+            continue;
+        }
+        spans.push((start, end, mark));
+    }
+    spans.sort_by_key(|(start, _, _)| *start);
+
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let push_gap = |from: usize, to: usize, out: &mut Vec<Segment>| {
+        if from >= to {
+            return;
+        }
+        let text: String = chars[from..to].iter().collect();
+        if text.trim().is_empty() {
+            return;
+        }
+        out.push(Segment {
+            text,
+            speaker: default_speaker.to_string(),
+            direction: None,
+        });
+    };
+    for (start, end, mark) in spans {
+        push_gap(cursor, start, &mut out);
+        let text: String = chars[start..end].iter().collect();
+        out.push(Segment {
+            text,
+            speaker: mark.speaker.clone().unwrap_or_else(|| default_speaker.to_string()),
+            direction: mark.direction.clone(),
+        });
+        cursor = end;
+    }
+    push_gap(cursor, chars.len(), &mut out);
+    out
+}
+
+/// Character range of the `occurrence`-th appearance of `quote`.
+fn quote_range(chars: &[char], quote: &[char], occurrence: usize) -> Option<(usize, usize)> {
+    if quote.is_empty() || occurrence == 0 {
+        return None;
+    }
+    let mut found = 0usize;
+    for start in 0..=chars.len().saturating_sub(quote.len()) {
+        if chars[start..start + quote.len()] == *quote {
+            found += 1;
+            if found == occurrence {
+                return Some((start, start + quote.len()));
+            }
+        }
+    }
+    None
+}
+
+/// Load the plan for a book folder, if it has one. Returns Ok(None) when there
+/// is no cast: the caller then behaves exactly as before, with a single voice.
+pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
+    let Ok(mut cast) = load_cast(book_dir) else {
+        return Ok(None);
+    };
+    let Ok(archive) = crate::voice_archive::load(archive_dir) else {
+        return Ok(None);
+    };
+    // Resolve archive references; a broken reference is left as it is and the
+    // engine will report it, rather than silently dropping the character.
+    for member in cast.cast.iter_mut() {
+        if let Some(reference) = member.voice_ref.clone() {
+            if member.voice.is_none() && member.reference_audio.is_none() {
+                if let Some(entry) = crate::voice_archive::find(&archive, &reference) {
+                    member.voice = entry.voice.clone();
+                    member.reference_audio = entry
+                        .reference_audio
+                        .as_ref()
+                        .map(|rel| archive_dir.join(rel).to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let mut speakers = std::collections::HashMap::new();
+    for member in &cast.cast {
+        speakers.insert(
+            member.id.clone(),
+            Speaker {
+                id: member.id.clone(),
+                voice: member.voice.clone(),
+                reference_audio: member.reference_audio.clone(),
+                direction: member.direction.clone(),
+            },
+        );
+    }
+    let default_speaker = cast
+        .default_speaker
+        .clone()
+        .or_else(|| cast.cast.first().map(|m| m.id.clone()))
+        .unwrap_or_default();
+    let mut chapters = std::collections::HashMap::new();
+    for chapter in all_marks(book_dir)? {
+        chapters.insert(chapter.chapter, chapter.marks);
+    }
+    Ok(Some(Plan {
+        default_speaker,
+        speakers,
+        chapters,
+    }))
+}
+
+/// One generated block, recorded so a retry reproduces the same voice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Piece {
+    pub index: usize,
+    pub speaker: String,
+    #[serde(default)]
+    pub direction: Option<Direction>,
+    pub chars: usize,
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PieceList {
+    pub version: u32,
+    pub chapter: String,
+    #[serde(default)]
+    pub pieces: Vec<Piece>,
+}
+
+pub fn pieces_path(book_dir: &Path, chapter: &str) -> PathBuf {
+    cast_dir(book_dir)
+        .join("pieces")
+        .join(format!("{}.json", slug(chapter)))
+}
+
+pub fn save_pieces(book_dir: &Path, list: &PieceList) -> Result<PathBuf> {
+    let path = pieces_path(book_dir, &list.chapter);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(list)?)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(path)
+}
+
+pub fn load_pieces(book_dir: &Path, chapter: &str) -> Option<PieceList> {
+    let path = pieces_path(book_dir, chapter);
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The piece with this index in a chapter, for a retry that must not change
+/// voice.
+pub fn piece_for(book_dir: &Path, chapter: &str, index: usize) -> Option<Piece> {
+    load_pieces(book_dir, chapter)?
+        .pieces
+        .into_iter()
+        .find(|p| p.index == index)
+}
+
+/// The voice a single block must be re-synthesized with, read back from the
+/// piece list and the cast. None when the book has no cast, or when the block
+/// was produced before the cast existed: the caller then keeps the single voice
+/// from the recovery metadata.
+pub struct PieceVoice {
+    pub voice: Option<String>,
+    pub reference_audio: Option<String>,
+    pub steer: Option<String>,
+}
+
+pub fn piece_voice(
+    book_dir: &Path,
+    archive_dir: &Path,
+    chapter: &str,
+    index: usize,
+) -> Option<PieceVoice> {
+    let piece = piece_for(book_dir, chapter, index)?;
+    let plan = load_plan(book_dir, archive_dir).ok().flatten()?;
+    let speaker = plan.speaker(&piece.speaker)?;
+    let steer = piece
+        .direction
+        .as_ref()
+        .or(speaker.direction.as_ref())
+        .and_then(|direction| {
+            let mut payload = serde_json::Map::new();
+            if let Some(controls) = direction.controls.as_ref() {
+                for (k, v) in controls {
+                    payload.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(accents) = direction.accents.as_ref() {
+                for (k, v) in accents {
+                    payload.insert(k.clone(), v.clone());
+                }
+            }
+            if payload.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(payload).to_string())
+            }
+        });
+    Some(PieceVoice {
+        voice: speaker.voice.clone(),
+        reference_audio: speaker.reference_audio.clone(),
+        steer,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1043,6 +1305,274 @@ mod tests {
         assert_eq!(slug("Chapter_01_Documento_senza_titolo"), "chapter-01-documento-senza-titolo");
         assert_eq!(slug("Città e dintorni"), "citta-e-dintorni");
         assert_eq!(slug("???"), "capitolo", "a title with no letters still gets a usable name");
+    }
+
+    #[test]
+    fn a_chapter_is_cut_at_its_marks() {
+        let text = "Il narratore parla. Poi Dante dice: io sono. E il narratore chiude.";
+        let marks = vec![
+            Mark {
+                chapter: Some("Canto I".into()),
+                quote: "io sono".into(),
+                occurrence: 1,
+                speaker: Some("dante".into()),
+                direction: None,
+            },
+        ];
+        let out = segments(text, &marks, "narratore");
+        assert_eq!(out.len(), 3, "gap, mark, gap: {out:?}");
+        assert_eq!(out[0].speaker, "narratore");
+        assert_eq!(out[1].speaker, "dante");
+        assert_eq!(out[1].text, "io sono");
+        assert_eq!(out[2].speaker, "narratore");
+        // Nothing is lost or duplicated: the segments rebuild the chapter.
+        let rebuilt: String = out.iter().map(|s| s.text.clone()).collect();
+        assert_eq!(rebuilt, text);
+    }
+
+    #[test]
+    fn the_occurrence_selects_which_quotation_is_marked() {
+        let text = "primo vento, secondo vento, terzo vento";
+        let marks = vec![Mark {
+            chapter: None,
+            quote: "vento".into(),
+            occurrence: 2,
+            speaker: Some("dante".into()),
+            direction: None,
+        }];
+        let out = segments(text, &marks, "narratore");
+        let marked: Vec<&Segment> = out.iter().filter(|s| s.speaker == "dante").collect();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(
+            text.chars().collect::<String>().matches("vento").count(),
+            3,
+            "the book must still contain all three"
+        );
+        // The second occurrence is the marked one: it follows "secondo ".
+        let index = out.iter().position(|s| s.speaker == "dante").unwrap();
+        assert!(out[index].text.contains("vento"));
+        assert!(out[index - 1].text.ends_with("secondo "), "{:?}", out);
+    }
+
+    #[test]
+    fn a_chapter_without_marks_stays_one_voice() {
+        let out = segments("Solo testo.", &[], "narratore");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].speaker, "narratore");
+        assert_eq!(out[0].text, "Solo testo.");
+    }
+
+    #[test]
+    fn overlapping_marks_keep_the_first_and_skip_the_second() {
+        let text = "Nel mezzo del cammin di nostra vita";
+        let marks = vec![
+            Mark {
+                chapter: None,
+                quote: "Nel mezzo del cammin".into(),
+                occurrence: 1,
+                speaker: Some("dante".into()),
+                direction: None,
+            },
+            Mark {
+                chapter: None,
+                quote: "del cammin di nostra".into(),
+                occurrence: 1,
+                speaker: Some("virgilio".into()),
+                direction: None,
+            },
+        ];
+        let out = segments(text, &marks, "narratore");
+        assert!(
+            out.iter().all(|s| s.speaker != "virgilio"),
+            "the overlapping mark must be skipped: {out:?}"
+        );
+        let rebuilt: String = out.iter().map(|s| s.text.clone()).collect();
+        assert_eq!(rebuilt, text);
+    }
+
+    #[test]
+    fn a_plan_carries_the_default_speaker_and_the_chapter_marks() {
+        let dir = temp_book("plan");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: Some("narratore".into()),
+                cast: vec![
+                    CastMember {
+                        id: "narratore".into(),
+                        name: None,
+                        voice_ref: None,
+                        voice: Some("Ginevra_it_F_1".into()),
+                        reference_audio: None,
+                        direction: None,
+                    },
+                    CastMember {
+                        id: "dante".into(),
+                        name: None,
+                        voice_ref: None,
+                        voice: Some("Lorenzo_it_M_1".into()),
+                        reference_audio: None,
+                        direction: Some(Direction {
+                            controls: Some({
+                                let mut m = serde_json::Map::new();
+                                m.insert("gender".into(), json!(-2));
+                                m
+                            }),
+                            ..Direction::default()
+                        }),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        save_marks(
+            &dir,
+            &ChapterMarks {
+                version: 1,
+                chapter: "Canto I".into(),
+                marks: vec![Mark {
+                    chapter: None,
+                    quote: "io sono".into(),
+                    occurrence: 1,
+                    speaker: Some("dante".into()),
+                    direction: None,
+                }],
+            },
+        )
+        .unwrap();
+        let archive = temp_book("plan-archive");
+        let plan = load_plan(&dir, &archive).unwrap().expect("a cast exists");
+        assert_eq!(plan.default_speaker, "narratore");
+        assert_eq!(plan.speakers.len(), 2);
+        assert_eq!(plan.marks_for("Canto I").len(), 1);
+        assert_eq!(plan.marks_for("Canto II").len(), 0);
+        // The character's own direction is kept for the segments that use it.
+        let dante = plan.speaker("dante").unwrap();
+        assert!(dante.direction.is_some());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn a_book_without_a_cast_has_no_plan() {
+        let dir = temp_book("noplan");
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = temp_book("noplan-archive");
+        assert!(load_plan(&dir, &archive).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn pieces_are_recorded_and_found_by_index() {
+        let dir = temp_book("pieces");
+        let list = PieceList {
+            version: 1,
+            chapter: "Canto I".into(),
+            pieces: vec![
+                Piece {
+                    index: 0,
+                    speaker: "narratore".into(),
+                    direction: None,
+                    chars: 120,
+                    file: Some("chunk_0001.wav".into()),
+                },
+                Piece {
+                    index: 1,
+                    speaker: "dante".into(),
+                    direction: None,
+                    chars: 80,
+                    file: Some("chunk_0002.wav".into()),
+                },
+            ],
+        };
+        save_pieces(&dir, &list).unwrap();
+        let found = piece_for(&dir, "Canto I", 1).expect("piece 1");
+        assert_eq!(found.speaker, "dante");
+        assert!(piece_for(&dir, "Canto I", 7).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_block_is_retried_with_the_voice_it_was_spoken_with() {
+        let dir = temp_book("piece-voice");
+        let archive = temp_book("piece-voice-archive");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: Some("narratore".into()),
+                cast: vec![
+                    CastMember {
+                        id: "narratore".into(),
+                        name: None,
+                        voice_ref: None,
+                        voice: Some("Ginevra_it_F_1".into()),
+                        reference_audio: None,
+                        direction: None,
+                    },
+                    CastMember {
+                        id: "dante".into(),
+                        name: None,
+                        voice_ref: None,
+                        voice: Some("Lorenzo_it_M_1".into()),
+                        reference_audio: None,
+                        direction: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        save_pieces(
+            &dir,
+            &PieceList {
+                version: 1,
+                chapter: "Canto I".into(),
+                pieces: vec![
+                    Piece {
+                        index: 3,
+                        speaker: "narratore".into(),
+                        direction: None,
+                        chars: 10,
+                        file: None,
+                    },
+                    Piece {
+                        index: 4,
+                        speaker: "dante".into(),
+                        direction: Some(Direction {
+                            controls: Some({
+                                let mut m = serde_json::Map::new();
+                                m.insert("pace".into(), json!(1));
+                                m
+                            }),
+                            ..Direction::default()
+                        }),
+                        chars: 10,
+                        file: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let narrator = piece_voice(&dir, &archive, "Canto I", 3).expect("piece 3");
+        assert_eq!(narrator.voice.as_deref(), Some("Ginevra_it_F_1"));
+        assert!(narrator.steer.is_none());
+
+        let dante = piece_voice(&dir, &archive, "Canto I", 4).expect("piece 4");
+        assert_eq!(dante.voice.as_deref(), Some("Lorenzo_it_M_1"));
+        assert_eq!(
+            dante.steer.as_deref(),
+            Some("{\"pace\":1}"),
+            "the direction travels with the block, so the retry keeps the tone"
+        );
+
+        assert!(piece_voice(&dir, &archive, "Canto I", 9).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
     }
 
     #[test]

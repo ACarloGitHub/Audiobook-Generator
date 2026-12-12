@@ -518,13 +518,35 @@ pub async fn retry_failed_chunks(
             continue;
         };
         let wav_path = chapter_dir.join(format!("chunk_{:04}.wav", idx + 1));
+        // With a cast, a block is redone with the voice it was first spoken
+        // with, not with the single voice written in the recovery metadata.
+        let mut retry_voice = params.voice.clone();
+        let mut retry_reference = params.reference_audio.clone();
+        let mut retry_extra = params.extra.clone();
+        if let Some(piece) = crate::direction::piece_voice(
+            &book_dir,
+            &crate::config::paths::reference_voices_dir(),
+            &chapter,
+            *idx,
+        ) {
+            retry_voice = piece.voice;
+            retry_reference = piece.reference_audio;
+            match piece.steer {
+                Some(steer) => {
+                    retry_extra.insert("steer".into(), steer);
+                }
+                None => {
+                    retry_extra.remove("steer");
+                }
+            }
+        }
         let request = SynthesizeRequest {
             text: text.clone(),
             output_path: wav_path.to_string_lossy().to_string(),
-            reference_audio: params.reference_audio.clone(),
+            reference_audio: retry_reference,
             language: params.language.clone(),
-            voice: params.voice.clone(),
-            extra: params.extra.clone(),
+            voice: retry_voice,
+            extra: retry_extra,
         };
         let _ = app.emit(
             "generation-progress",

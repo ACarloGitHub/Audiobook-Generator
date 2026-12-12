@@ -1718,13 +1718,35 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
             let total = fails.len();
             for (i, f) in fails.into_iter().enumerate() {
                 let wav = chapter_dir.join(format!("chunk_{:04}.wav", f.chunk_index + 1));
+                // With a cast, the block must be redone with the voice it was
+                // first spoken with, not with the single voice of the session.
+                let mut retry_voice = voice.clone();
+                let mut retry_reference = reference.clone();
+                let mut retry_extra = extra.clone();
+                if let Some(piece) = direction::piece_voice(
+                    &book_dir,
+                    &audiobook_generator_lib::config::paths::reference_voices_dir(),
+                    &chapter,
+                    f.chunk_index,
+                ) {
+                    retry_voice = piece.voice;
+                    retry_reference = piece.reference_audio;
+                    match piece.steer {
+                        Some(steer) => {
+                            retry_extra.insert("steer".into(), steer);
+                        }
+                        None => {
+                            retry_extra.remove("steer");
+                        }
+                    }
+                }
                 let request = SynthesizeRequest {
                     text: f.text.clone(),
                     output_path: wav.to_string_lossy().to_string(),
-                    reference_audio: reference.clone(),
+                    reference_audio: retry_reference,
                     language: language.clone(),
-                    voice: voice.clone(),
-                    extra: extra.clone(),
+                    voice: retry_voice,
+                    extra: retry_extra,
                 };
                 match plugin.synthesize(&handle, &request).await {
                     Ok(()) => {

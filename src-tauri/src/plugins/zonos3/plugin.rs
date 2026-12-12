@@ -813,6 +813,43 @@ fn doses_from_ui(
     Ok(Value::Object(doses))
 }
 
+/// Turn a mark's direction into the `steer` payload the plugin expects: the
+/// short cursor ids the engine declares, which are translated to the raw
+/// direction names right before the request.
+fn direction_payload(direction: &crate::direction::Direction) -> Option<String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(controls) = direction.controls.as_ref() {
+        for (name, value) in controls {
+            payload.insert(name.clone(), value.clone());
+        }
+    }
+    if let Some(accents) = direction.accents.as_ref() {
+        for (name, value) in accents {
+            payload.insert(name.clone(), value.clone());
+        }
+    }
+    if payload.is_empty() {
+        return None;
+    }
+    Some(serde_json::Value::Object(payload).to_string())
+}
+
+/// Short cursor ids -> the raw control names the server takes, using the list
+/// the loaded bundle declares. One call per segment, cached per server.
+fn raw_controls(handle: &ServerHandle, payload: &str) -> Result<String> {
+    let parsed: Value = serde_json::from_str(payload)
+        .with_context(|| format!("direction is not a JSON object: {payload}"))?;
+    let Some(object) = parsed.as_object() else {
+        anyhow::bail!("direction is not a JSON object: {payload}");
+    };
+    if object.is_empty() {
+        anyhow::bail!("direction is empty");
+    }
+    let ui = handle.controls()?;
+    let doses = doses_from_ui(&ui, object)?;
+    Ok(doses.to_string())
+}
+
 fn free_port() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").context("no free TCP port for zonos3-server")?;
     let port = listener.local_addr()?.port();
@@ -971,6 +1008,25 @@ pub fn synthesize_book(
         cb(&format!("Engine ready ({})", handle.device()));
     }
 
+    // Marks, if this book has any: the cast is read once, and every chapter is
+    // cut at its marks. Without a cast this is None and everything below behaves
+    // exactly as before, with the single voice from the CLI/UI.
+    let plan = crate::direction::load_plan(
+        output_dir,
+        &crate::config::paths::reference_voices_dir(),
+    )
+    .ok()
+    .flatten();
+    if let Some(p) = plan.as_ref() {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(&format!(
+                "Cast found: {} characters, default speaker '{}'",
+                p.speakers.len(),
+                p.default_speaker
+            ));
+        }
+    }
+
     let mut done_count = 0usize;
     let mut failed_count = 0usize;
     let mut rate_guard = crate::audio_check::RateGuard::new();
@@ -985,19 +1041,77 @@ pub fn synthesize_book(
         let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
         std::fs::create_dir_all(&chapter_dir)?;
 
-        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars);
+        // One voice per segment: a chapter is cut at its marks, then each
+        // segment is chunked with the usual budget. Without a cast the whole
+        // chapter is a single segment that uses the voice from the caller.
+        // A piece carries: text, speaker, the resolved raw controls for the
+        // engine, and the direction as written (for the piece list). The cursor
+        // ids are translated here, once per segment, because the engine's own
+        // control names are what the server takes.
+        let work: Vec<(
+            String,
+            Option<String>,
+            Option<String>,
+            Option<crate::direction::Direction>,
+        )> = match plan.as_ref() {
+                Some(p) => {
+                    let cut = crate::direction::segments(
+                        &chapter.text,
+                        p.marks_for(&chapter.title),
+                        &p.default_speaker,
+                    );
+                    let cut = if cut.is_empty() {
+                        vec![crate::direction::Segment {
+                            text: chapter.text.clone(),
+                            speaker: p.default_speaker.clone(),
+                            direction: None,
+                        }]
+                    } else {
+                        cut
+                    };
+                    let mut items = Vec::new();
+                    for segment in cut {
+                        let speaker_default = p
+                            .speaker(&segment.speaker)
+                            .and_then(|s| s.direction.clone());
+                        let chosen = segment.direction.clone().or(speaker_default);
+                        let raw = match chosen.as_ref().and_then(direction_payload) {
+                            Some(payload) => Some(raw_controls(&handle, &payload)?),
+                            None => None,
+                        };
+                        for piece in chunker::chunk_text(&segment.text, max_words, max_chars) {
+                            items.push((
+                                piece,
+                                Some(segment.speaker.clone()),
+                                raw.clone(),
+                                chosen.clone(),
+                            ));
+                        }
+                    }
+                    items
+                }
+                None => chunker::chunk_text(&chapter.text, max_words, max_chars)
+                    .into_iter()
+                    .map(|text| (text, None, None, None))
+                    .collect(),
+            };
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!(
                 "Chapter {}/{}: {} ({} chunks)",
                 i + 1,
                 total_chapters,
                 chapter.title,
-                chunks.len()
+                work.len()
             ));
         }
 
-        let mut wavs = Vec::with_capacity(chunks.len());
-        for (j, chunk_text) in chunks.iter().enumerate() {
+        let mut pieces = crate::direction::PieceList {
+            version: crate::direction::CURRENT_VERSION,
+            chapter: chapter.title.clone(),
+            pieces: Vec::new(),
+        };
+        let mut wavs = Vec::with_capacity(work.len());
+        for (j, (chunk_text, speaker_id, raw_steer, direction_of_segment)) in work.iter().enumerate() {
             if crate::commands::is_stop_requested() {
                 if let Some(cb) = progress.as_deref_mut() {
                     cb("STOP requested — saving recovery state and exiting.");
@@ -1013,13 +1127,38 @@ pub fn synthesize_book(
                 continue;
             }
 
+            // Voice for this segment: the character's own, resolved against the
+            // archive, falling back to the caller's single voice. A clip and a
+            // preset never travel together: the plugin prefers a clip, so the
+            // other one must be cleared.
+            let mut req_voice = voice.map(|s| s.to_string());
+            let mut req_reference = reference_audio.map(|s| s.to_string());
+            let mut chunk_extra = extra.clone();
+            let mut direction_of_piece: Option<crate::direction::Direction> = None;
+            if let (Some(p), Some(id)) = (plan.as_ref(), speaker_id.as_ref()) {
+                if let Some(speaker) = p.speaker(id) {
+                    req_voice = speaker.voice.clone();
+                    req_reference = speaker.reference_audio.clone();
+                    match raw_steer {
+                        Some(raw) => {
+                            chunk_extra.insert("steer".into(), raw.clone());
+                            direction_of_piece = direction_of_segment.clone();
+                        }
+                        // A cast run must not inherit a book-wide direction the
+                        // caller set for a single-voice run.
+                        None => {
+                            chunk_extra.remove("steer");
+                        }
+                    }
+                }
+            }
             let request = SynthesizeRequest {
                 text: chunk_text.clone(),
                 output_path: wav_path.to_string_lossy().to_string(),
-                reference_audio: reference_audio.map(|s| s.to_string()),
+                reference_audio: req_reference,
                 language: language.map(|s| s.to_string()),
-                voice: voice.map(|s| s.to_string()),
-                extra: extra.clone(),
+                voice: req_voice,
+                extra: chunk_extra,
             };
 
             match plugin.generate_chunk(&handle, &request) {
@@ -1029,34 +1168,51 @@ pub fn synthesize_book(
                     });
                     if let Some(reason) = suspicion {
                         failed_count += 1;
-                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, chunks.len());
+                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, work.len());
                         if let Some(cb) = progress.as_deref_mut() {
                             cb(&format!(
                                 "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
                                 j + 1,
-                                chunks.len()
+                                work.len()
                             ));
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
                         recovery_state.mark_done(&chapter.title, j);
+                        pieces.pieces.push(crate::direction::Piece {
+                            index: j,
+                            speaker: speaker_id.clone().unwrap_or_default(),
+                            direction: direction_of_piece.clone(),
+                            chars: chunk_text.chars().count(),
+                            file: wav_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string()),
+                        });
                         wavs.push(wav_path);
                         done_count += 1;
                     }
                 }
                 Err(e) => {
                     failed_count += 1;
-                    warn!("chunk {}/{} failed: {e:#}", j + 1, chunks.len());
+                    warn!("chunk {}/{} failed: {e:#}", j + 1, work.len());
                     if let Some(cb) = progress.as_deref_mut() {
                         cb(&format!(
                             "WARN: chunk {}/{} failed: {}",
                             j + 1,
-                            chunks.len(),
+                            work.len(),
                             e.to_string().lines().next().unwrap_or(&e.to_string())
                         ));
                     }
                     recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
                 }
+            }
+        }
+
+        // The piece list is written chapter by chapter: it is what lets a retry
+        // reproduce the same voice for this block.
+        if plan.is_some() {
+            if let Err(e) = crate::direction::save_pieces(output_dir, &pieces) {
+                warn!("cannot write the piece list for '{}': {e:#}", chapter.title);
             }
         }
 
