@@ -180,6 +180,9 @@ pub struct ServerHandle {
     child: Mutex<Child>,
     /// The backend the server announced on startup (`CUDA0 | NVIDIA ...`, `CPU | ...`).
     device: Mutex<String>,
+    /// Voice-design controls declared by the loaded bundle (`GET /v2/controls`),
+    /// fetched once per server so validation costs nothing per chunk.
+    controls: Mutex<Option<Value>>,
 }
 
 impl ServerHandle {
@@ -231,6 +234,24 @@ impl ServerHandle {
         }
         let mut buf = resp.into_body().read_to_vec().context("failed to read the response body")?;
         Ok(std::mem::take(&mut buf))
+    }
+
+    /// The voice-design controls the loaded bundle declares, fetched once and
+    /// cached. The engine is already running here, so this is a plain HTTP GET.
+    fn controls(&self) -> Result<Value> {
+        if let Ok(guard) = self.controls.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let raw = self
+            .get("/v2/controls", Duration::from_secs(30))
+            .context("the engine did not return its voice-design controls")?;
+        let ui = raw.get("ui").cloned().unwrap_or(raw);
+        if let Ok(mut guard) = self.controls.lock() {
+            *guard = Some(ui.clone());
+        }
+        Ok(ui)
     }
 
     pub fn stop(&self) {
@@ -387,6 +408,7 @@ impl ZonosPlugin {
             token,
             child: Mutex::new(child),
             device: Mutex::new(String::new()),
+            controls: Mutex::new(None),
         };
 
         // Wait for /v2/capabilities; a 0.66 GB backbone needs a moment.
@@ -532,17 +554,63 @@ impl ZonosPlugin {
             .map(|g| g.is_some())
             .unwrap_or(false);
         let handle = self.ensure_server(device)?;
-        let result = handle.get("/v2/controls", Duration::from_secs(120));
+        let result = handle.controls();
         if !was_running {
             self.stop_server();
         }
-        let value = result?;
-        Ok(value.get("ui").cloned().unwrap_or(value))
+        result
     }
 
     /// Whether the optional voice-design bundle is on disk.
     pub fn steer_installed(&self) -> bool {
         self.resolve_steer().is_some()
+    }
+
+    /// Turn the voice-design payload into the `controls` object the server
+    /// takes, rejecting what it cannot honour: a cursor it does not declare, a
+    /// dose outside the range the bundle declares, or any dose without the
+    /// bundle. The caller is often an agent that cannot listen to the result,
+    /// so every rejection names what is accepted.
+    ///
+    /// The translation is the upstream one (`studio/src/state/engine.ts`):
+    /// the panel shows short cursor ids (`gender`, `pitch`, `sad`), the server
+    /// wants the raw direction names (`identity.gender`, `mood.*`). A positive
+    /// dose goes through `map["+"]`, a negative one through `map["-"]` scaled
+    /// by its magnitude. `span_only` cursors only exist inside a line, so they
+    /// are dropped from a global dose.
+    fn resolve_steer_doses(
+        &self,
+        handle: &ServerHandle,
+        extra: &HashMap<String, String>,
+    ) -> Result<Option<Value>> {
+        let Some(raw) = extra.get("steer").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if !self.steer_installed() {
+            anyhow::bail!(
+                "voice design is not available: the ZONOS3-Mini voice-design bundle (steer.gguf) \
+                 is not installed; download \"ZONOS3-Mini voice design\" in the Models panel first"
+            );
+        }
+        let payload: Value = serde_json::from_str(raw).with_context(|| {
+            format!(
+                "steer must be a JSON object of cursor id -> number, e.g. {{\"gender\": 2}}; got: {raw}"
+            )
+        })?;
+        let Some(obj) = payload.as_object() else {
+            anyhow::bail!(
+                "steer must be a JSON object of cursor id -> number, e.g. {{\"gender\": 2}}; got: {raw}"
+            );
+        };
+        if obj.is_empty() {
+            return Ok(None);
+        }
+        let ui = handle.controls()?;
+        let doses = doses_from_ui(&ui, obj)?;
+        if doses.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+            return Ok(None);
+        }
+        Ok(Some(doses))
     }
 
     fn build_body(&self, request: &SynthesizeRequest, speaker_id: Option<&str>) -> Value {
@@ -639,6 +707,110 @@ impl ZonosPlugin {
         }
         Ok(())
     }
+}
+
+/// Translate the voice-design cursors shown by the panel/CLI into the raw
+/// `controls` object `/v2/generate` takes, following the upstream studio:
+/// positive dose -> `map["+"]`, negative dose -> `map["-"]` scaled by its
+/// magnitude, mapped directions accumulate. Ids, ranges and safe ranges all
+/// come from the bundle via `GET /v2/controls`; nothing is hardcoded here.
+fn doses_from_ui(
+    ui: &Value,
+    payload: &serde_json::Map<String, Value>,
+) -> Result<Value> {
+    let mut entries: Vec<&Value> = Vec::new();
+    for key in ["controls", "accents"] {
+        if let Some(list) = ui.get(key).and_then(|l| l.as_array()) {
+            entries.extend(list.iter());
+        }
+    }
+    let declared: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e.get("id").and_then(|i| i.as_str()))
+        .collect();
+
+    let mut doses = serde_json::Map::new();
+    for (id, value) in payload {
+        let Some(entry) = entries
+            .iter()
+            .find(|e| e.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
+        else {
+            anyhow::bail!(
+                "voice-design cursor '{id}' does not exist; the engine declares: {}",
+                declared.join(", ")
+            );
+        };
+        let Some(dose) = value.as_f64() else {
+            anyhow::bail!("voice-design cursor '{id}' must be a number, got {value}");
+        };
+        let range = entry.get("range").and_then(|r| r.as_array());
+        let bounds = range.and_then(|r| {
+            Some((
+                r.first()?.as_f64()?,
+                r.get(1)?.as_f64()?,
+            ))
+        });
+        if let Some((lo, hi)) = bounds {
+            if dose < lo || dose > hi {
+                let safe = entry
+                    .get("safe")
+                    .and_then(|s| s.as_array())
+                    .map(|s| {
+                        format!(
+                            " (tested-safe {}..{})",
+                            s.first().map(|v| v.to_string()).unwrap_or_default(),
+                            s.get(1).map(|v| v.to_string()).unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_default();
+                anyhow::bail!(
+                    "voice-design cursor '{id}' = {dose} is out of range: the engine declares \
+                     {lo}..{hi}{safe}. Values outside that range are rejected because their \
+                     effect cannot be predicted without listening"
+                );
+            }
+        }
+        if entry.get("span_only").and_then(|s| s.as_bool()).unwrap_or(false) {
+            warn!("zonos3: cursor '{id}' only applies inside a line (span control); ignored");
+            continue;
+        }
+        let map = entry.get("map").and_then(|m| m.as_object());
+        let branch: Option<&Value> = match map {
+            Some(m) if m.contains_key("+") || m.contains_key("-") => {
+                if dose > 0.0 {
+                    m.get("+")
+                } else if dose < 0.0 {
+                    m.get("-")
+                } else {
+                    None
+                }
+            }
+            // Accents declare the mapping directly, with no sign split.
+            _ => entry.get("map"),
+        };
+        let scale = dose.abs();
+        match branch.and_then(|b| b.as_object()) {
+            Some(directions) => {
+                for (name, weight) in directions {
+                    let weight = weight.as_f64().unwrap_or(0.0);
+                    let current = doses
+                        .get(name)
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let total = ((current + weight * scale) * 1e4).round() / 1e4;
+                    doses.insert(name.clone(), json!(total));
+                }
+            }
+            None if dose != 0.0 => {
+                anyhow::bail!(
+                    "voice-design cursor '{id}' declares no mapping to a direction the engine knows"
+                );
+            }
+            None => {}
+        }
+    }
+    doses.retain(|_, v| v.as_f64().map(|n| n != 0.0).unwrap_or(false));
+    Ok(Value::Object(doses))
 }
 
 fn free_port() -> Result<u16> {
@@ -790,6 +962,11 @@ pub fn synthesize_book(
         cb("Starting the ZONOS3 engine...");
     }
     let handle = plugin.ensure_server(device)?;
+    let mut resolved_extra = extra.clone();
+    if let Some(doses) = plugin.resolve_steer_doses(&handle, extra)? {
+        resolved_extra.insert("steer".into(), doses.to_string());
+    }
+    let extra = &resolved_extra;
     if let Some(cb) = progress.as_deref_mut() {
         cb(&format!("Engine ready ({})", handle.device()));
     }
@@ -977,7 +1154,11 @@ impl BaseTTSPlugin for ZonosPlugin {
             .map(String::as_str)
             .unwrap_or("auto");
         let server = self.ensure_server(device)?;
-        self.generate_chunk(&server, request)
+        let mut request = request.clone();
+        if let Some(doses) = self.resolve_steer_doses(&server, &request.extra)? {
+            request.extra.insert("steer".into(), doses.to_string());
+        }
+        self.generate_chunk(&server, &request)
     }
 
     async fn unload(&self, _handle: &EngineHandle) -> Result<()> {
@@ -1110,5 +1291,96 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    // --- voice-design translation -------------------------------------
+    // The fixture mirrors the shape of GET /v2/controls (short cursor ids the
+    // panel shows, raw direction names the server takes).
+    fn ui_fixture() -> Value {
+        json!({
+            "groups": [{ "id": "who", "label": "Who" }],
+            "controls": [
+                {
+                    "id": "gender", "label": "Gender", "group": "who", "type": "bipolar",
+                    "range": [-3, 3], "safe": [-2, 2],
+                    "map": { "+": { "identity.gender": 1.0 }, "-": { "identity.gender": -1.0 } }
+                },
+                {
+                    "id": "deep", "label": "Deep", "group": "texture", "type": "unipolar",
+                    "range": [0, 6], "safe": [0, 3],
+                    "map": { "+": { "texture.deep": 1.0 } }
+                },
+                {
+                    "id": "emphasis", "label": "Emphasis", "group": "delivery", "type": "unipolar",
+                    "range": [0, 6], "span_only": true,
+                    "map": { "+": { "delivery.emphasis": 1.0 } }
+                }
+            ],
+            "accents": [
+                { "id": "irish", "label": "Irish", "range": [0, 2], "safe": [0, 1.5],
+                  "map": { "accents_en.irish": 1.0 } }
+            ]
+        })
+    }
+
+    fn payload(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn cursor_ids_become_the_direction_names_the_server_takes() {
+        let ui = ui_fixture();
+
+        // Positive dose goes through map["+"] at full magnitude.
+        let doses = doses_from_ui(&ui, &payload(json!({ "gender": 2 }))).expect("valid dose");
+        assert_eq!(doses["identity.gender"], json!(2.0), "{doses}");
+
+        // Negative dose goes through map["-"] with its magnitude.
+        let doses = doses_from_ui(&ui, &payload(json!({ "gender": -1 }))).expect("valid dose");
+        assert_eq!(doses["identity.gender"], json!(-1.0), "{doses}");
+
+        // Unipolar control.
+        let doses = doses_from_ui(&ui, &payload(json!({ "deep": 3 }))).expect("valid dose");
+        assert_eq!(doses["texture.deep"], json!(3.0), "{doses}");
+
+        // Accents map directly, without a sign split.
+        let doses = doses_from_ui(&ui, &payload(json!({ "irish": 1.5 }))).expect("valid dose");
+        assert_eq!(doses["accents_en.irish"], json!(1.5), "{doses}");
+
+        // A zero dose sends nothing.
+        let doses = doses_from_ui(&ui, &payload(json!({ "gender": 0 }))).expect("zero dose");
+        assert!(doses.as_object().map(|o| o.is_empty()).unwrap_or(false), "{doses}");
+    }
+
+    #[test]
+    fn unknown_cursor_is_rejected_and_the_declared_ids_are_named() {
+        let err = doses_from_ui(&ui_fixture(), &payload(json!({ "identity.gender": 1 })))
+            .expect_err("raw direction names must be refused: the panel works with cursor ids");
+        let msg = format!("{err}");
+        assert!(msg.contains("does not exist"), "{msg}");
+        assert!(msg.contains("gender"), "the declared cursors must be listed: {msg}");
+    }
+
+    #[test]
+    fn out_of_range_cursor_names_the_range_and_the_safe_range() {
+        let err = doses_from_ui(&ui_fixture(), &payload(json!({ "gender": 9 })))
+            .expect_err("9 is outside -3..3");
+        let msg = format!("{err}");
+        assert!(msg.contains("-3..3"), "{msg}");
+        assert!(msg.contains("tested-safe -2..2"), "{msg}");
+    }
+
+    #[test]
+    fn span_only_cursor_is_not_sent_as_a_global_dose() {
+        let doses = doses_from_ui(&ui_fixture(), &payload(json!({ "emphasis": 2 })))
+            .expect("a span control is dropped, not rejected");
+        assert!(doses.as_object().map(|o| o.is_empty()).unwrap_or(false), "{doses}");
+    }
+
+    #[test]
+    fn non_numeric_dose_is_rejected() {
+        let err = doses_from_ui(&ui_fixture(), &payload(json!({ "gender": "loud" })))
+            .expect_err("a string dose must be refused");
+        assert!(format!("{err}").contains("must be a number"), "{err}");
     }
 }
