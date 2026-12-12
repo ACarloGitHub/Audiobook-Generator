@@ -2072,6 +2072,13 @@ fn validate_parameter_payload(
         let number: f64 = raw.parse().with_context(|| {
             format!("parameter '{name}' must be a number in {min}..{max}; got '{raw}'")
         })?;
+        // A declared default may sit outside the sampling range on purpose:
+        // Zonos declares min 0, max 4294967295 and default -1, where -1 means
+        // "draw a seed for me". The documented sentinel must stay accepted.
+        let declared_default = spec.get("default").and_then(|v| v.as_f64());
+        if declared_default.map(|d| d == number).unwrap_or(false) {
+            continue;
+        }
         if number < min || number > max {
             bail!(
                 "parameter '{name}' = {number} is out of range: accepted range {min}..{max} (values outside it cannot be predicted without listening)"
@@ -2706,6 +2713,16 @@ mod tests {
         // Engines that auto-detect must never be nagged about a language.
         assert!(language_note("OuteTTS-1.0-0.6B", None).is_none());
         assert!(language_note("VoxCPM2 F16", None).is_none());
+    }
+
+    #[test]
+    fn the_documented_random_seed_sentinel_is_accepted() {
+        // Zonos declares seed min 0, max 4294967295 and default -1 ("draw one").
+        // Rejecting -1 would make the documented default unusable.
+        assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "seed": -1 }))).is_ok());
+        assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "seed": 42 }))).is_ok());
+        // A genuinely out-of-range value is still refused.
+        assert!(validate_parameter_payload("ZONOS3-Mini", &as_map(json!({ "seed": -5 }))).is_err());
     }
 
     #[test]

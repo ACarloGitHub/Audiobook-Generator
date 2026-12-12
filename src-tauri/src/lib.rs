@@ -12,6 +12,7 @@ mod epub;
 pub mod gpu_guard;
 pub mod history;
 pub mod input;
+pub mod loudness;
 pub mod job_object;
 pub mod merger;
 mod model_manager;

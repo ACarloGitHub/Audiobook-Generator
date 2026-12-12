@@ -1004,6 +1004,28 @@ pub fn synthesize_book(
         }
     }
 
+    // One seed per book, exactly as Audio8, OuteTTS and VoxCPM2 do: without it
+    // every block draws its own seed and the same book cannot be reproduced.
+    // It goes into the effective parameters BEFORE the recovery metadata is
+    // written, so a retry reuses the seed that produced the block.
+    let mut extra_owned = extra.clone();
+    let seed_missing = extra_owned
+        .get("seed")
+        .map(|s| s.trim().is_empty() || s.trim() == "-1")
+        .unwrap_or(true);
+    if seed_missing {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(42);
+        let seed = (nanos ^ (nanos >> 32)) % 9_999_999 + 1;
+        extra_owned.insert("seed".to_string(), seed.to_string());
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(&format!("Auto seed for this book: {seed}"));
+        }
+    }
+    let extra = &extra_owned;
+
     std::fs::create_dir_all(output_dir)?;
     let recovery_path = output_dir.join("failed_chunks.json");
     let mut recovery_state = recovery::RecoveryState::load(output_dir).unwrap_or_default();
@@ -1269,6 +1291,40 @@ pub fn synthesize_book(
                 ));
             }
         } else if !wavs.is_empty() {
+            // Level drift between blocks is audible as "the mix changed"
+            // (measured 2026-12-08: peaks stable, mean volume varying by ~4 dB).
+            // Gains are matched only between blocks that share speaker and
+            // direction, so an intentionally softer or louder passage keeps its
+            // character.
+            if plan.is_some() && wavs.len() > 1 {
+                let mut groups: Vec<usize> = Vec::with_capacity(work.len());
+                let mut keys: Vec<(String, Option<String>)> = Vec::new();
+                for (_, speaker_id, _, direction) in work.iter() {
+                    let key = (
+                        speaker_id.clone().unwrap_or_default(),
+                        direction.as_ref().map(|d| format!("{d:?}")),
+                    );
+                    let position = match keys.iter().position(|k| k == &key) {
+                        Some(position) => position,
+                        None => {
+                            keys.push(key);
+                            keys.len() - 1
+                        }
+                    };
+                    groups.push(position);
+                }
+                match crate::loudness::normalise_in_place(&wavs, &groups) {
+                    Ok(Some(report)) => {
+                        if let Some(cb) = progress.as_deref_mut() {
+                            cb(&report.to_string());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!("loudness matching skipped for '{}': {e:#}", chapter.title);
+                    }
+                }
+            }
             let base = crate::utils::sanitize_filename(&chapter.title);
             match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
                 Ok(path) => {
