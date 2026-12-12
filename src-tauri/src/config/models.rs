@@ -194,7 +194,7 @@ pub fn tts_model_config() -> HashMap<&'static str, TtsModelConfig> {
             // 1759 characters completed (116.5 s of audio), 2639 were truncated at
             // 132.7 s. 1200 leaves room for slower narration; 2000 is the ceiling
             // derived from the official frame budget.
-            char_limit_recommended: Some(1600),
+            char_limit_recommended: Some(1200),
             char_limit_max: Some(2000),
             char_limits_by_lang: None,
             separator: ".".into(),

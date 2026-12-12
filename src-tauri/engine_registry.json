@@ -1811,8 +1811,8 @@
         },
         "merge_paragraphs": {
           "type": "bool",
-          "default": true,
-          "description": "Join consecutive paragraphs while they fit the character budget instead of forcing one request per paragraph. Every request boundary is a fresh prosody decision, so longer requests reduce the audible voice change between blocks. Opt out with false."
+          "default": false,
+          "description": "Join consecutive paragraphs while they fit the character budget. EXPERIMENT ONLY, default off: merging with a 1600-character budget produced requests the engine closed early (prova D, 2026-12-08: the date was cut mid-sentence and the next block resumed later, so words were never spoken). Turn it on only together with a truncation check."
         }
       },
       "mode_specific_params": {

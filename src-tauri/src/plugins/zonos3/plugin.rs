@@ -875,12 +875,14 @@ fn squash_silent_chunks(chunks: Vec<String>) -> Vec<String> {
 /// the budget, because every block boundary is a fresh prosody decision and the
 /// engine accepts far longer requests (ceiling 2000 frames, ~133 s). Opt out with
 /// `merge_paragraphs = false` in the parameters.
-fn chapter_for_speech(text: &str, max_chars: usize) -> String {
-    let merge = engine_entry()
-        .get("parameters")
-        .and_then(|p| p.get("merge_paragraphs"))
-        .map(|_| true)
-        .unwrap_or(true);
+fn chapter_for_speech(text: &str, max_chars: usize, extra: &HashMap<String, String>) -> String {
+    // Default OFF: merging produced requests the engine closed early (prova D,
+    // 2026-12-08), so it is an explicit experiment, never the default. The value
+    // comes from the panel, the CLI or the session, exactly like any parameter.
+    let merge = extra
+        .get("merge_paragraphs")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+        .unwrap_or(false);
     if merge {
         chunker::merge_paragraphs(text, max_chars)
     } else {
@@ -1152,7 +1154,7 @@ pub fn synthesize_book(
             Option<crate::direction::Direction>,
         )> = match plan.as_ref() {
                 Some(p) => {
-                    let chapter_text = chapter_for_speech(&chapter.text, max_chars);
+                    let chapter_text = chapter_for_speech(&chapter.text, max_chars, extra);
                     let cut = crate::direction::segments(
                         &chapter_text,
                         p.marks_for(&chapter.title),
@@ -1193,7 +1195,7 @@ pub fn synthesize_book(
                     items
                 }
                 None => chunker::chunk_text(
-                    &chapter_for_speech(&chapter.text, max_chars),
+                    &chapter_for_speech(&chapter.text, max_chars, extra),
                     max_words,
                     max_chars,
                 )
