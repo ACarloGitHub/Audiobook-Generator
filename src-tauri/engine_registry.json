@@ -1864,7 +1864,93 @@
         "Windows is not declared tested by Zyphra: verified here with MSVC 19.39 + CUDA 12.8, x64, arch 86.",
         "The bundled ggml-cpu backend is what lets this engine run without a GPU.",
         "No Python at runtime: Python is needed only for speech editing (/v2/edit), plugins and the studio, none of which we use."
-      ]
+      ],
+      "condition_tokens": {
+        "note": "The three prosody condition rows every Zonos prompt carries. Read from the running engine with GET /v2/capabilities on 2026-12-08 (condition_tokens: enabled, names, units, bucket_counts, edges, unknown_ids). The plugin always sends them: with no conditions the server treats all three as 'unknown' and the model re-decides prosody on every block, which is audible as the voice changing between blocks.",
+        "source": "GET /v2/capabilities -> condition_tokens (server built from the official sources, unmodified)",
+        "last_verified": "2026-12-08",
+        "names": [
+          "loudness",
+          "fmax",
+          "speaking_rate"
+        ],
+        "units": {
+          "loudness": "LUFS",
+          "fmax": "Hz",
+          "speaking_rate": "utf-8 bytes per second"
+        },
+        "bucket_counts": {
+          "loudness": 10,
+          "fmax": 10,
+          "speaking_rate": 30
+        },
+        "unknown_id": {
+          "loudness": 10,
+          "fmax": 10,
+          "speaking_rate": 30
+        },
+        "edges": {
+          "loudness": [
+            -29.778,
+            -26.947,
+            -25.047,
+            -23.3,
+            -21.743,
+            -20.386,
+            -19.186,
+            -17.851,
+            -15.967
+          ],
+          "fmax": [
+            8437.5,
+            10242.2,
+            11507.8,
+            13359.4,
+            15164.1,
+            15585.9,
+            15750.0,
+            17765.6,
+            19945.3
+          ],
+          "speaking_rate": [
+            6.546,
+            8.182,
+            9.273,
+            10.31,
+            11.054,
+            11.667,
+            12.193,
+            12.656,
+            13.083,
+            13.476,
+            13.846,
+            14.196,
+            14.53,
+            14.887,
+            15.193,
+            15.517,
+            15.865,
+            16.208,
+            16.579,
+            16.972,
+            17.411,
+            17.898,
+            18.434,
+            19.069,
+            19.818,
+            20.816,
+            22.286,
+            24.722,
+            29.25
+          ]
+        },
+        "defaults": {
+          "loudness": -21.6,
+          "fmax": 20000,
+          "speaking_rate": 15.6,
+          "measured": "2026-12-08 on one 26.9 s Italian paragraph read by Ginevra_it_F_1: -21.59 LUFS, 15.6 utf-8 bytes/s, full-band audio (44.1 kHz), so fmax sits in the top bucket. Values are sent as condition_values and the engine maps them to buckets with bisect_right."
+        }
+      }
     }
   },
   "retired_engines": {

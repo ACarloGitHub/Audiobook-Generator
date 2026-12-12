@@ -673,6 +673,12 @@ impl ZonosPlugin {
                 }
             }
         }
+        // Prosody conditions: always sent, never left to the model's own
+        // decision per block. `condition_values` lets the engine map the values
+        // to its own buckets, so a checkpoint with different edges still works.
+        if let Some(conditions) = condition_values() {
+            body["condition_values"] = conditions;
+        }
         // Voice-design doses chosen in the Configuration panel, if any.
         if let Some(raw) = request.extra.get("steer") {
             match serde_json::from_str::<Value>(raw) {
@@ -863,6 +869,27 @@ fn squash_silent_chunks(chunks: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The three prosody conditions every Zonos prompt carries (loudness in LUFS,
+/// bandwidth in Hz, speaking rate in UTF-8 bytes/s). Sending none of them means
+/// "unknown" for all three, and the checkpoint then re-decides prosody on every
+/// block — audible as the voice changing between blocks. The defaults come from
+/// the registry and were measured on Italian narration (2026-12-08).
+fn condition_values() -> Option<Value> {
+    let entry = engine_entry();
+    let defaults = entry.get("condition_tokens")?.get("defaults")?;
+    let mut map = serde_json::Map::new();
+    for name in ["loudness", "fmax", "speaking_rate"] {
+        if let Some(value) = defaults.get(name).and_then(|v| v.as_f64()) {
+            map.insert(name.to_string(), json!(value));
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Object(map))
+    }
 }
 
 /// Short cursor ids -> the raw control names the server takes, using the list
