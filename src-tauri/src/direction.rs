@@ -18,8 +18,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// File name inside the book folder, next to `failed_chunks.json`.
-pub const DIRECTION_FILE: &str = "direction.json";
+/// Folder inside the book folder holding the cast and the marks.
+pub const CAST_DIR: &str = "cast";
+/// The characters, written once.
+pub const CAST_FILE: &str = "cast.json";
+/// One file per chapter, so nothing grows to the size of the book.
+pub const MARKS_DIR: &str = "marks";
+/// Legacy single-file layout, still readable to migrate it.
+pub const LEGACY_FILE: &str = "direction.json";
 /// Bump when the on-disk shape changes in a way older files cannot express.
 pub const CURRENT_VERSION: u32 = 1;
 
@@ -63,6 +69,11 @@ pub struct CastMember {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// Id of an entry in the reusable voice archive. Resolved to `voice` or
+    /// `reference_audio` before validation, so the archive stays the single
+    /// place a voice is described and reused.
+    #[serde(default)]
+    pub voice_ref: Option<String>,
     /// Preset voice id the engine knows.
     #[serde(default)]
     pub voice: Option<String>,
@@ -393,27 +404,162 @@ fn validate_direction(
     }
 }
 
-/// Where the marks live for a given book folder.
-pub fn path_in(book_dir: &Path) -> PathBuf {
-    book_dir.join(DIRECTION_FILE)
+/// Where the cast lives for a given book folder.
+pub fn cast_dir(book_dir: &Path) -> PathBuf {
+    book_dir.join(CAST_DIR)
 }
 
-/// Read a document from disk.
-pub fn load(book_dir: &Path) -> Result<DirectionDocument> {
-    let path = path_in(book_dir);
+pub fn cast_path(book_dir: &Path) -> PathBuf {
+    cast_dir(book_dir).join(CAST_FILE)
+}
+
+/// Marks file of one chapter. The file name is derived from the chapter title,
+/// but the true title is stored inside the file: a rename of the slug must never
+/// silently re-point a chapter.
+pub fn marks_path(book_dir: &Path, chapter: &str) -> PathBuf {
+    cast_dir(book_dir)
+        .join(MARKS_DIR)
+        .join(format!("{}.json", slug(chapter)))
+}
+
+/// Same rule as the voice archive: lowercase ASCII words joined by dashes.
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true;
+    for ch in name.chars() {
+        let folded = match ch.to_lowercase().next().unwrap_or(ch) {
+            'a'..='z' | '0'..='9' => ch.to_lowercase().next().unwrap_or(ch),
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            'ý' | 'ÿ' => 'y',
+            _ => '-',
+        };
+        if folded.is_ascii_alphanumeric() {
+            out.push(folded);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "capitolo".to_string()
+    } else {
+        out
+    }
+}
+
+/// The characters of one book, plus the shared metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CastFile {
+    pub version: u32,
+    #[serde(default)]
+    pub meta: Meta,
+    #[serde(default)]
+    pub default_speaker: Option<String>,
+    #[serde(default)]
+    pub cast: Vec<CastMember>,
+}
+
+/// The marks of one chapter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterMarks {
+    pub version: u32,
+    /// Exact chapter title as extraction returns it.
+    pub chapter: String,
+    #[serde(default)]
+    pub marks: Vec<Mark>,
+}
+
+/// Write the cast, creating the folder when needed.
+pub fn save_cast(book_dir: &Path, cast: &CastFile) -> Result<PathBuf> {
+    let dir = cast_dir(book_dir);
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = cast_path(book_dir);
+    std::fs::write(&path, serde_json::to_string_pretty(cast)?)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(path)
+}
+
+pub fn load_cast(book_dir: &Path) -> Result<CastFile> {
+    let path = cast_path(book_dir);
     let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("no {} in {}", DIRECTION_FILE, book_dir.display()))?;
+        .with_context(|| format!("no {} in {}", CAST_FILE, cast_dir(book_dir).display()))?;
     serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
 }
 
-/// Write a document, creating the folder when needed.
-pub fn save(book_dir: &Path, doc: &DirectionDocument) -> Result<PathBuf> {
-    std::fs::create_dir_all(book_dir)
-        .with_context(|| format!("cannot create {}", book_dir.display()))?;
-    let path = path_in(book_dir);
-    let text = serde_json::to_string_pretty(doc)?;
-    std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+/// Write one chapter's marks, replacing that chapter only.
+pub fn save_marks(book_dir: &Path, marks: &ChapterMarks) -> Result<PathBuf> {
+    let path = marks_path(book_dir, &marks.chapter);
+    let dir = path.parent().unwrap_or(book_dir);
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::write(&path, serde_json::to_string_pretty(marks)?)
+        .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path)
+}
+
+pub fn load_marks(book_dir: &Path, chapter: &str) -> Result<ChapterMarks> {
+    let path = marks_path(book_dir, chapter);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("no marks for chapter '{chapter}'"))?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
+}
+
+/// Every chapter that has a marks file, in the order the files were written.
+pub fn all_marks(book_dir: &Path) -> Result<Vec<ChapterMarks>> {
+    let dir = cast_dir(book_dir).join(MARKS_DIR);
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(out);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let marks: ChapterMarks = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid", path.display()))?;
+        out.push(marks);
+    }
+    out.sort_by(|a, b| a.chapter.cmp(&b.chapter));
+    Ok(out)
+}
+
+/// Assemble the in-memory document the validator wants from the folder layout.
+pub fn assemble(book_dir: &Path) -> Result<(CastFile, Vec<ChapterMarks>)> {
+    let cast = load_cast(book_dir)?;
+    let marks = all_marks(book_dir)?;
+    Ok((cast, marks))
+}
+
+pub fn document_from(cast: &CastFile, marks: &[ChapterMarks]) -> DirectionDocument {
+    let mut all = Vec::new();
+    for chapter in marks {
+        for mark in &chapter.marks {
+            let mut mark = mark.clone();
+            if mark.chapter.is_none() {
+                mark.chapter = Some(chapter.chapter.clone());
+            }
+            all.push(mark);
+        }
+    }
+    DirectionDocument {
+        version: cast.version,
+        meta: cast.meta.clone(),
+        cast: cast.cast.clone(),
+        default_speaker: cast.default_speaker.clone(),
+        marks: all,
+    }
 }
 
 /// Chapter titles and lengths, for `meta.chapters`.
@@ -425,6 +571,60 @@ pub fn chapter_lengths(chapters: &[(String, String)]) -> Vec<ChapterLength> {
             total_chars: text.chars().count(),
         })
         .collect()
+}
+
+/// Which chapters already have marks. A book with two marks out of thirty
+/// chapters must not look finished.
+pub struct CoverageRow {
+    pub chapter: String,
+    pub marks: usize,
+}
+
+pub fn coverage(chapters: &[String], marks: &[ChapterMarks]) -> Vec<CoverageRow> {
+    chapters
+        .iter()
+        .map(|title| CoverageRow {
+            chapter: title.clone(),
+            marks: marks
+                .iter()
+                .find(|m| &m.chapter == title)
+                .map(|m| m.marks.len())
+                .unwrap_or(0),
+        })
+        .collect()
+}
+
+/// Read the legacy single-file layout, if it is still there. Callers migrate it
+/// by writing `cast/` and then removing the old file themselves, so no user data
+/// disappears without a trace.
+pub fn load_legacy(book_dir: &Path) -> Result<DirectionDocument> {
+    let path = book_dir.join(LEGACY_FILE);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("no {} in {}", LEGACY_FILE, book_dir.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
+}
+
+/// Split a legacy document into the folder layout (in memory only).
+pub fn split_legacy(doc: &DirectionDocument) -> (CastFile, Vec<ChapterMarks>) {
+    let cast = CastFile {
+        version: doc.version,
+        meta: doc.meta.clone(),
+        default_speaker: doc.default_speaker.clone(),
+        cast: doc.cast.clone(),
+    };
+    let mut chapters: Vec<ChapterMarks> = Vec::new();
+    for mark in &doc.marks {
+        let title = mark.chapter.clone().unwrap_or_default();
+        match chapters.iter_mut().find(|c| c.chapter == title) {
+            Some(existing) => existing.marks.push(mark.clone()),
+            None => chapters.push(ChapterMarks {
+                version: doc.version,
+                chapter: title,
+                marks: vec![mark.clone()],
+            }),
+        }
+    }
+    (cast, chapters)
 }
 
 #[cfg(test)]
@@ -498,6 +698,7 @@ mod tests {
         document.cast.push(CastMember {
             id: "dante".into(),
             name: None,
+            voice_ref: None,
             voice: Some("Ginevra_it_F_1".into()),
             reference_audio: None,
             direction: None,
@@ -729,6 +930,119 @@ mod tests {
             "{:?}",
             report.errors
         );
+    }
+
+    fn temp_book(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "abg-cast-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_cast_is_written_once_and_read_back() {
+        let dir = temp_book("cast");
+        let cast = CastFile {
+            version: 1,
+            meta: Meta {
+                engine_id: Some("ZONOS3-Mini".into()),
+                ..Meta::default()
+            },
+            default_speaker: Some("narratore".into()),
+            cast: vec![CastMember {
+                id: "narratore".into(),
+                name: Some("Narratore".into()),
+                voice_ref: Some("anziano-solenne".into()),
+                voice: None,
+                reference_audio: None,
+                direction: None,
+            }],
+        };
+        save_cast(&dir, &cast).unwrap();
+        assert!(dir.join("cast/cast.json").exists());
+        let back = load_cast(&dir).unwrap();
+        assert_eq!(back.cast.len(), 1);
+        assert_eq!(back.cast[0].voice_ref.as_deref(), Some("anziano-solenne"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn marks_are_stored_per_chapter_and_do_not_overwrite_each_other() {
+        let dir = temp_book("marks");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: None,
+                cast: vec![],
+            },
+        )
+        .unwrap();
+        for title in ["Canto I", "Canto II"] {
+            save_marks(
+                &dir,
+                &ChapterMarks {
+                    version: 1,
+                    chapter: title.into(),
+                    marks: vec![Mark {
+                        chapter: None,
+                        quote: format!("frase di {title}"),
+                        occurrence: 1,
+                        speaker: Some("narratore".into()),
+                        direction: None,
+                    }],
+                },
+            )
+            .unwrap();
+        }
+        let all = all_marks(&dir).unwrap();
+        assert_eq!(all.len(), 2);
+        let rows = coverage(&["Canto I".to_string(), "Canto II".to_string(), "Canto III".to_string()], &all);
+        assert_eq!(rows[0].marks, 1);
+        assert_eq!(rows[1].marks, 1);
+        assert_eq!(rows[2].marks, 0, "a chapter without marks must be visible");
+
+        // Writing a chapter again replaces only that chapter.
+        save_marks(
+            &dir,
+            &ChapterMarks {
+                version: 1,
+                chapter: "Canto I".into(),
+                marks: vec![],
+            },
+        )
+        .unwrap();
+        let all = all_marks(&dir).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all.iter().find(|c| c.chapter == "Canto I").unwrap().marks.len(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_legacy_single_file_is_split_per_chapter() {
+        let legacy = valid_zonos();
+        let (cast, chapters) = split_legacy(&legacy);
+        assert_eq!(cast.cast.len(), 2);
+        assert_eq!(chapters.len(), 1, "both marks belong to Canto I");
+        assert_eq!(chapters[0].chapter, "Canto I");
+        assert_eq!(chapters[0].marks.len(), 2);
+
+        // The assembled document is equivalent to the legacy one.
+        let rebuilt = document_from(&cast, &chapters);
+        let report = validate(&rebuilt, &ctx("ZONOS3-Mini", Some(book())));
+        assert!(report.ok(), "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn chapter_file_names_are_safe_slugs() {
+        assert_eq!(slug("Canto I"), "canto-i");
+        assert_eq!(slug("Chapter_01_Documento_senza_titolo"), "chapter-01-documento-senza-titolo");
+        assert_eq!(slug("Città e dintorni"), "citta-e-dintorni");
+        assert_eq!(slug("???"), "capitolo", "a title with no letters still gets a usable name");
     }
 
     #[test]
