@@ -871,6 +871,77 @@ fn squash_silent_chunks(chunks: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The engine's own numbers, read from the registry: frame rate, the frame
+/// ceiling of `max_tokens`, the silence prefill and the pinned speaking rate.
+struct FrameBudget {
+    frame_hz: f64,
+    ceiling: u32,
+    prefill: u32,
+    bytes_per_second: f64,
+}
+
+impl FrameBudget {
+    fn from_registry() -> Self {
+        let entry = engine_entry();
+        let frame_hz = entry
+            .get("frame_rate_hz")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(15.0);
+        let ceiling = entry
+            .get("parameters")
+            .and_then(|p| p.get("max_tokens"))
+            .and_then(|p| p.get("max"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2000) as u32;
+        let prefill = entry
+            .get("parameters")
+            .and_then(|p| p.get("silence_prefill_frames"))
+            .and_then(|p| p.get("default"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3) as u32;
+        let rate = entry
+            .get("condition_tokens")
+            .and_then(|c| c.get("defaults"))
+            .and_then(|d| d.get("speaking_rate"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(15.6);
+        Self {
+            frame_hz,
+            ceiling,
+            prefill,
+            bytes_per_second: rate,
+        }
+    }
+
+    /// Longest block the engine can speak in one request, in characters.
+    fn max_chars(&self) -> usize {
+        crate::audio_check::max_chars_for_frames(
+            self.ceiling,
+            self.bytes_per_second,
+            self.frame_hz,
+            self.prefill,
+            FRAME_MARGIN_PCT,
+        )
+    }
+
+    /// Frames this text needs, never more than the engine's ceiling.
+    fn frames_for(&self, text: &str) -> u32 {
+        let seconds = crate::audio_check::expected_seconds(text, self.bytes_per_second);
+        crate::audio_check::frames_for(seconds, self.frame_hz, self.prefill, FRAME_MARGIN_PCT)
+            .min(self.ceiling)
+    }
+}
+
+/// Headroom on top of the computed frames: covers the pause the engine draws at
+/// the end of a sentence and the difference between the pinned rate and the
+/// voice's real pace.
+const FRAME_MARGIN_PCT: f64 = 12.0;
+
+/// How far below its own expectation a block may fall before it is treated as
+/// truncated. Tuned from measurements: the RateGuard's job-wide tolerance (+30%)
+/// let a 70% block through, so the per-block check is tighter.
+const TRUNCATION_TOLERANCE: f64 = 0.12;
+
 /// Text as sent to the engine: consecutive paragraphs are joined while they fit
 /// the budget, because every block boundary is a fresh prosody decision and the
 /// engine accepts far longer requests (ceiling 2000 frames, ~133 s). Opt out with
@@ -1049,6 +1120,17 @@ pub fn synthesize_book(
             }
         }
     }
+
+    // The block size is not a taste: it follows the engine's frame ceiling and
+    // the pinned speaking rate. A block larger than that would ask for more
+    // frames than the engine has, and it would be closed early.
+    let budget = FrameBudget::from_registry();
+    let frames_char_budget = budget.max_chars();
+    let max_chars = if frames_char_budget > 0 {
+        max_chars.min(frames_char_budget)
+    } else {
+        max_chars
+    };
 
     // One seed per book, exactly as Audio8, OuteTTS and VoxCPM2 do: without it
     // every block draws its own seed and the same book cannot be reproduced.
@@ -1260,6 +1342,17 @@ pub fn synthesize_book(
                     }
                 }
             }
+            // Ask for the frames this block actually needs, so a stale small
+            // value in the session can no longer cut it in half.
+            let needed = budget.frames_for(chunk_text);
+            let configured = chunk_extra
+                .get("max_tokens")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            chunk_extra.insert(
+                "max_tokens".into(),
+                needed.max(configured).min(budget.ceiling).to_string(),
+            );
             let request = SynthesizeRequest {
                 text: chunk_text.clone(),
                 output_path: wav_path.to_string_lossy().to_string(),
@@ -1271,6 +1364,30 @@ pub fn synthesize_book(
 
             match plugin.generate_chunk(&handle, &request) {
                 Ok(()) => {
+                    // A block shorter than its own text deserves was truncated by
+                    // the engine: never merge it, send it to recovery instead.
+                    let truncated = crate::audio_check::wav_duration_seconds(&wav_path)
+                        .and_then(|secs| {
+                            crate::audio_check::truncation_reason(
+                                chunk_text,
+                                secs,
+                                budget.bytes_per_second,
+                                TRUNCATION_TOLERANCE,
+                            )
+                        });
+                    if let Some(reason) = truncated {
+                        failed_count += 1;
+                        warn!("chunk {}/{}: {reason}", j + 1, work.len());
+                        if let Some(cb) = progress.as_deref_mut() {
+                            cb(&format!(
+                                "WARN: chunk {}/{} {reason}. Retry it in Error Recovery.",
+                                j + 1,
+                                work.len()
+                            ));
+                        }
+                        recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
+                        continue;
+                    }
                     let suspicion = crate::audio_check::wav_duration_seconds(&wav_path).and_then(|secs| {
                         rate_guard.observe(chunk_text.chars().count(), secs)
                     });

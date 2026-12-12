@@ -98,6 +98,74 @@ impl RateGuard {
     }
 }
 
+/// How many seconds of speech this text should need, at a known speaking rate
+/// (utf-8 bytes per second). The rate is measured once per voice and pinned in
+/// the request's prosody conditions, so this is the same number the engine sees.
+pub fn expected_seconds(text: &str, bytes_per_second: f64) -> f64 {
+    if bytes_per_second <= 0.0 {
+        return 0.0;
+    }
+    text.len() as f64 / bytes_per_second
+}
+
+/// Frames the engine needs for those seconds, plus the silence prefill and a
+/// safety margin. Zonos counts frames (15 Hz), not characters: this is the only
+/// honest way to size a block.
+pub fn frames_for(seconds: f64, frame_hz: f64, prefill_frames: u32, margin_pct: f64) -> u32 {
+    if seconds <= 0.0 || frame_hz <= 0.0 {
+        return 1;
+    }
+    let raw = (seconds * frame_hz).ceil() + prefill_frames as f64;
+    let with_margin = raw * (1.0 + margin_pct / 100.0);
+    (with_margin.ceil() as u32).max(1)
+}
+
+/// The inverse: how many characters fit inside a frame budget. Used to cap the
+/// block size so no request ever asks for more frames than the engine has.
+///
+/// Accented characters count as two utf-8 bytes, so a byte budget converts to
+/// fewer characters than a naive division suggests: 90% is kept as headroom.
+pub fn max_chars_for_frames(
+    frames: u32,
+    bytes_per_second: f64,
+    frame_hz: f64,
+    prefill_frames: u32,
+    margin_pct: f64,
+) -> usize {
+    if bytes_per_second <= 0.0 || frame_hz <= 0.0 {
+        return 0;
+    }
+    let usable = frames as f64 / (1.0 + margin_pct / 100.0) - prefill_frames as f64;
+    if usable <= 0.0 {
+        return 0;
+    }
+    let seconds = usable / frame_hz;
+    (seconds * bytes_per_second * 0.9).floor() as usize
+}
+
+/// A block materially shorter than its own text deserves is a truncation: the
+/// engine closed early and the tail was never spoken. The job-wide rate guard is
+/// too permissive for this (a block cut at 70% is still a plausible rate), so
+/// each block is compared against its own expectation.
+pub fn truncation_reason(
+    text: &str,
+    seconds: f64,
+    bytes_per_second: f64,
+    tolerance: f64,
+) -> Option<String> {
+    let expected = expected_seconds(text, bytes_per_second);
+    if expected <= 0.0 || !seconds.is_finite() || seconds <= 0.0 {
+        return None;
+    }
+    if seconds < expected * (1.0 - tolerance) {
+        return Some(format!(
+            "the engine truncated this block: {:.1}s of audio for text that needs about {:.1}s",
+            seconds, expected
+        ));
+    }
+    None
+}
+
 /// Duration of a PCM WAV file, read from its RIFF header.
 ///
 /// Returns `None` for anything that is not a readable PCM WAV; the caller treats
@@ -198,6 +266,38 @@ pub fn reference_info(path: &Path) -> Option<ReferenceInfo> {
         longest_silence_seconds: longest as f64 / channels / spec.sample_rate as f64,
         silence_ratio: silent as f64 / samples.len() as f64,
     })
+}
+
+    #[test]
+    fn frames_follow_the_engine_not_the_character_count() {
+        // 1300 bytes at 15.6 B/s is about 83 s, i.e. ~1250 frames at 15 Hz.
+        let seconds = expected_seconds(&"a".repeat(1300), 15.6);
+        assert!((seconds - 83.3).abs() < 1.0, "{seconds}");
+        let frames = frames_for(seconds, 15.0, 3, 10.0);
+        assert!((1240..1400).contains(&frames), "{frames}");
+        // Never zero, even for a degenerate input.
+        assert_eq!(frames_for(0.0, 15.0, 3, 10.0), 1);
+    }
+
+    #[test]
+    fn the_frame_budget_caps_the_block_size() {
+        // 2000 frames at 15.6 B/s is about 133 s minus the prefill and the margin.
+        let chars = max_chars_for_frames(2000, 15.6, 15.0, 3, 10.0);
+        assert!((1500..1900).contains(&chars), "{chars}");
+        // A tiny budget yields a tiny block, never a negative number.
+        assert!(max_chars_for_frames(10, 15.6, 15.0, 3, 10.0) < 20);
+        assert_eq!(max_chars_for_frames(2000, 0.0, 15.0, 3, 10.0), 0);
+    }
+
+    #[test]
+    fn a_truncated_block_is_named_before_it_can_be_merged() {
+        let text = "x".repeat(1300); // needs about 83 s
+        // Prova D: 67.7 s for this text, i.e. 70% of what the text deserves.
+        let reason = truncation_reason(&text, 67.7, 15.6, 0.12).expect("must be flagged");
+        assert!(reason.contains("truncated"), "{reason}");
+        // A normal reading passes.
+        assert!(truncation_reason(&text, 83.0, 15.6, 0.12).is_none());
+        assert!(truncation_reason(&text, 78.9, 15.6, 0.12).is_none());
 }
 
 #[cfg(test)]
