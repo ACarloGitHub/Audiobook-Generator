@@ -29,6 +29,11 @@ pub const MIN_SAMPLES_FOR_MEDIAN: usize = 4;
 /// the absolute bounds apply below this length.
 pub const MIN_CHARS_FOR_MEDIAN_COMPARISON: usize = 80;
 
+/// Below this length a block's duration is too noisy to compare with an
+/// expectation: a 30-character tail measured 1.7 s instead of 1.9 s and was
+/// wrongly reported as truncated (2026-12-08).
+pub const MIN_CHARS_FOR_TRUNCATION_CHECK: usize = 80;
+
 /// Tracks the speaking rate of the chunks generated for one job and reports the
 /// ones that do not look like the text they came from.
 #[derive(Debug, Default)]
@@ -153,6 +158,12 @@ pub fn truncation_reason(
     bytes_per_second: f64,
     tolerance: f64,
 ) -> Option<String> {
+    // Very short blocks (a closing line, a chapter tail) have a naturally noisy
+    // duration: comparing them with an expectation produces false positives, so
+    // only blocks long enough to have a stable rate are inspected.
+    if text.chars().count() < MIN_CHARS_FOR_TRUNCATION_CHECK {
+        return None;
+    }
     let expected = expected_seconds(text, bytes_per_second);
     if expected <= 0.0 || !seconds.is_finite() || seconds <= 0.0 {
         return None;
@@ -298,6 +309,8 @@ pub fn reference_info(path: &Path) -> Option<ReferenceInfo> {
         // A normal reading passes.
         assert!(truncation_reason(&text, 83.0, 15.6, 0.12).is_none());
         assert!(truncation_reason(&text, 78.9, 15.6, 0.12).is_none());
+        // A short tail is never judged: its duration is too noisy.
+        assert!(truncation_reason("Il faro. L'indizio era chiaro.", 1.7, 15.6, 0.12).is_none());
 }
 
 #[cfg(test)]

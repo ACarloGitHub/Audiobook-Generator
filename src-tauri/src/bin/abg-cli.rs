@@ -573,6 +573,7 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 .and_then(|v| v.as_str())
                 .map(String::from)
                 .or_else(|| session.params.get("device").cloned());
+            let conditions = audiobook_generator_lib::plugin_manager::condition_defaults(engine);
             let voice_design = voice_design_block(engine, device).await;
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "engine": d.engine_id,
@@ -582,6 +583,8 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 "needs_reference_transcript": d.needs_reference_transcript,
                 "generation_parameters": d.generation,
                 "startup_parameters": startup,
+                "conditions": conditions,
+                "conditions_note": "Pinned on every request so the engine does not re-decide prosody per block; read-only, measured on the real engine.",
                 "voice_design": voice_design,
                 "how_to_set": "configure action=set with params as an object of name -> value; voice-design doses go in params.steer as a JSON object of cursor id -> number",
             }))?)

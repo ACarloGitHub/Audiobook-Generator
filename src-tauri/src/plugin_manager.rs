@@ -438,6 +438,16 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
     params
 }
 
+/// Prosody conditioning the engine pins on every request, read-only.
+///
+/// These are not settings the user chooses: the values are measured once and
+/// sent on every request so the model does not re-decide prosody per block. They
+/// are reported so an agent can see what the engine is being told.
+pub fn condition_defaults(engine_id: &str) -> Option<serde_json::Value> {
+    let entry = registry_engine(engine_id)?;
+    entry.get("condition_tokens")?.get("defaults").cloned()
+}
+
 /// Startup parameters (chosen before the engine starts) the registry declares
 /// for an engine: e.g. ZONOS3's `device` (auto/gpu/cpu) and `voice_mode`.
 /// Only engines whose `mode_specific_params` are user-facing return entries;
@@ -1059,6 +1069,17 @@ mod audio8_registry_tests {
         let d = defaults_for("Audio8-TTS-Realistic Q8_0");
         assert!(d.needs_reference_transcript);
         assert_eq!(d.chunk_max_chars, 400);
+    }
+
+    #[test]
+    fn prosody_conditions_are_reported_only_where_the_engine_declares_them() {
+        let zonos = condition_defaults("ZONOS3-Mini").expect("Zonos pins conditions");
+        assert!(zonos.get("loudness").is_some(), "{zonos}");
+        assert!(zonos.get("speaking_rate").is_some(), "{zonos}");
+        // Engines whose prompts carry no condition rows report nothing.
+        assert!(condition_defaults("OuteTTS-1.0-0.6B").is_none());
+        assert!(condition_defaults("VoxCPM2 F16").is_none());
+        assert!(condition_defaults("Unknown-Engine").is_none());
     }
 
     #[test]
