@@ -20,6 +20,7 @@ pub mod plugins;
 pub mod recovery;
 pub mod sidecars;
 pub mod utils;
+pub mod voice_archive;
 mod wizard;
 
 use std::sync::Arc;

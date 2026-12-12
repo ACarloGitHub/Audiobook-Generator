@@ -19,6 +19,7 @@
 use anyhow::{bail, Context, Result};
 use audiobook_generator_lib::base_plugin::{BaseTTSPlugin, SynthesizeRequest};
 use audiobook_generator_lib::direction;
+use audiobook_generator_lib::voice_archive;
 use audiobook_generator_lib::plugin_manager::{
     defaults_for, startup_params, Audio8Paths, PluginManager, QwenPaths, VoxCpm2Paths, ZonosPaths,
 };
@@ -767,6 +768,127 @@ async fn tool_synthesize(args: &serde_json::Value) -> Result<String> {
     )
     .await?;
     Ok(format!("WAV written to {}", path.display()))
+}
+
+/// The reusable voice archive: a voice chosen once, described, reused across
+/// books. Lives in the app data folder (`Reference_Voices/`), next to the clips
+/// it owns. Purely additive: nothing in the generation path depends on it yet.
+fn tool_voice(args: &serde_json::Value) -> Result<String> {
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+    let dir = audiobook_generator_lib::config::paths::reference_voices_dir();
+    match action {
+        "add" => {
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .context("missing 'name': give the voice a display name")?;
+            let engine = args
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            // Voices actually installed for that engine: the archive must not
+            // accept a preset the engine cannot speak with.
+            let installed: Vec<String> = engine
+                .as_deref()
+                .map(|e| defaults_for(e).voices.into_iter().map(|v| v.id).collect())
+                .unwrap_or_default();
+            let needs_transcript = engine
+                .as_deref()
+                .map(|e| defaults_for(e).needs_reference_transcript);
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reference = args
+                .get("reference_audio")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            let new = voice_archive::NewVoice {
+                name,
+                description: args.get("description").and_then(|v| v.as_str()),
+                engine_id: engine.as_deref(),
+                language: args.get("language").and_then(|v| v.as_str()),
+                voice: args.get("voice").and_then(|v| v.as_str()),
+                reference_audio: reference.as_deref(),
+                transcript: args.get("transcript").and_then(|v| v.as_str()),
+                tags: &tags,
+                replace: args
+                    .get("replace")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            };
+            let (entry, report, file) =
+                voice_archive::add(&dir, new, &installed, needs_transcript)?;
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "ok": report.ok(),
+                "id": entry.id,
+                "file": file.map(|p| p.to_string_lossy().to_string()),
+                "archive": voice_archive::archive_path(&dir).to_string_lossy().to_string(),
+                "errors": report.errors,
+                "warnings": report.warnings,
+            }))?)
+        }
+        "list" => {
+            let archive = voice_archive::load(&dir)?;
+            let engine = args.get("engine").and_then(|v| v.as_str());
+            let tag = args.get("tag").and_then(|v| v.as_str());
+            let voices: Vec<serde_json::Value> = archive
+                .voices
+                .iter()
+                .filter(|v| engine.map(|e| v.engine_id.as_deref() == Some(e)).unwrap_or(true))
+                .filter(|v| tag.map(|t| v.tags.iter().any(|x| x == t)).unwrap_or(true))
+                .map(|v| {
+                    serde_json::json!({
+                        "id": v.id,
+                        "name": v.name,
+                        "description": v.description,
+                        "engine": v.engine_id,
+                        "language": v.language,
+                        "kind": if v.voice.is_some() { "preset" } else { "reference" },
+                        "tags": v.tags,
+                        "used_in": v.used_in.len(),
+                    })
+                })
+                .collect();
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "archive": voice_archive::archive_path(&dir).to_string_lossy().to_string(),
+                "count": voices.len(),
+                "voices": voices,
+            }))?)
+        }
+        "show" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .context("missing 'id'")?;
+            let archive = voice_archive::load(&dir)?;
+            let entry = voice_archive::find(&archive, id).with_context(|| {
+                let ids: Vec<&str> = archive.voices.iter().map(|v| v.id.as_str()).collect();
+                format!("no voice '{id}' in the archive; voices: {}", ids.join(", "))
+            })?;
+            Ok(serde_json::to_string_pretty(entry)?)
+        }
+        "remove" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .context("missing 'id'")?;
+            let removed = voice_archive::remove(&dir, id)?;
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "ok": removed.is_some(),
+                "removed": id,
+                "note": if removed.is_some() { "the voice and its own clip were deleted" } else { "no voice with that id" },
+            }))?)
+        }
+        other => bail!("unknown voice action '{other}'"),
+    }
 }
 
 /// Everything the marks validator needs, taken from the current session: the
@@ -1577,6 +1699,7 @@ async fn dispatch_tool(pm: &PluginManager, name: &str, args: &serde_json::Value)
         "synthesize" => tool_synthesize(args).await,
         "book" => tool_book(args),
         "cast" => tool_cast(args),
+        "voice" => tool_voice(args),
         "generate" => tool_generate(args).await,
         "recover" => tool_recover(args).await,
         other => bail!("unknown tool '{other}'"),
@@ -1819,6 +1942,28 @@ fn mcp_tools() -> serde_json::Value {
                     "dir": { "type": "string", "description": "Book folder holding direction.json (defaults to the session output_dir)" },
                     "document": { "type": "object", "description": "The direction document (set, validate)" },
                     "path": { "type": "string", "description": "A direction.json file to import (set, validate)" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "voice",
+            "description": "Reusable voice archive, shared by every book: a voice chosen once, with a description, and reused by id instead of by file path. Actions: add (name, description, engine, language, and exactly one of voice=<preset id> or reference_audio=<clip path>; clips are copied inside the archive; transcript is required by the engines that need it; replace:true overwrites an existing id), list (optionally filtered by engine or tag), show (one voice by id), remove. 'used_in' lists the books a voice was actually used in — written by the generation path, not by hand.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "list", "show", "remove"] },
+                    "name": { "type": "string", "description": "add: display name; the id is derived from it (lowercase, dashed)" },
+                    "description": { "type": "string", "description": "add: what kind of character this voice suits — an agent chooses by this" },
+                    "engine": { "type": "string", "description": "add, list: engine variant id (see configure list_engines)" },
+                    "language": { "type": "string", "description": "add: language of the voice" },
+                    "voice": { "type": "string", "description": "add: preset voice id of that engine (see configure list_voices)" },
+                    "reference_audio": { "type": "string", "description": "add: path to a reference clip; it is copied inside the archive" },
+                    "transcript": { "type": "string", "description": "add: the exact words spoken in the reference clip" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "add: free tags for searching, e.g. [\"anziano\", \"solenne\"]" },
+                    "replace": { "type": "boolean", "description": "add: overwrite an existing entry with the same id" },
+                    "tag": { "type": "string", "description": "list: only voices carrying this tag" },
+                    "id": { "type": "string", "description": "show, remove: the voice id" }
                 },
                 "required": ["action"]
             }
