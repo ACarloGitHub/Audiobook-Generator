@@ -1808,6 +1808,11 @@
           "default": true,
           "api_field": "text_normalization",
           "description": "Official text normalization (Rust normalizer with the 43-language grammars). On by default; measured 2026-12-02 to change the output."
+        },
+        "merge_paragraphs": {
+          "type": "bool",
+          "default": true,
+          "description": "Join consecutive paragraphs while they fit the character budget instead of forcing one request per paragraph. Every request boundary is a fresh prosody decision, so longer requests reduce the audible voice change between blocks. Opt out with false."
         }
       },
       "mode_specific_params": {

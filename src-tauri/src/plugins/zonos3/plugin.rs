@@ -871,6 +871,23 @@ fn squash_silent_chunks(chunks: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Text as sent to the engine: consecutive paragraphs are joined while they fit
+/// the budget, because every block boundary is a fresh prosody decision and the
+/// engine accepts far longer requests (ceiling 2000 frames, ~133 s). Opt out with
+/// `merge_paragraphs = false` in the parameters.
+fn chapter_for_speech(text: &str, max_chars: usize) -> String {
+    let merge = engine_entry()
+        .get("parameters")
+        .and_then(|p| p.get("merge_paragraphs"))
+        .map(|_| true)
+        .unwrap_or(true);
+    if merge {
+        chunker::merge_paragraphs(text, max_chars)
+    } else {
+        text.to_string()
+    }
+}
+
 /// The three prosody conditions every Zonos prompt carries (loudness in LUFS,
 /// bandwidth in Hz, speaking rate in UTF-8 bytes/s). Sending none of them means
 /// "unknown" for all three, and the checkpoint then re-decides prosody on every
@@ -1135,14 +1152,15 @@ pub fn synthesize_book(
             Option<crate::direction::Direction>,
         )> = match plan.as_ref() {
                 Some(p) => {
+                    let chapter_text = chapter_for_speech(&chapter.text, max_chars);
                     let cut = crate::direction::segments(
-                        &chapter.text,
+                        &chapter_text,
                         p.marks_for(&chapter.title),
                         &p.default_speaker,
                     );
                     let cut = if cut.is_empty() {
                         vec![crate::direction::Segment {
-                            text: chapter.text.clone(),
+                            text: chapter_text.clone(),
                             speaker: p.default_speaker.clone(),
                             direction: None,
                         }]
@@ -1174,7 +1192,11 @@ pub fn synthesize_book(
                     }
                     items
                 }
-                None => chunker::chunk_text(&chapter.text, max_words, max_chars)
+                None => chunker::chunk_text(
+                    &chapter_for_speech(&chapter.text, max_chars),
+                    max_words,
+                    max_chars,
+                )
                     .into_iter()
                     .map(|text| (text, None, None, None))
                     .collect(),

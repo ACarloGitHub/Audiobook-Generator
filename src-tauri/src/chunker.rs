@@ -28,6 +28,46 @@ pub const MAX_CHARS_PER_CHUNK: usize = MAX_TOKENS * CHARS_PER_TOKEN;
 /// chunking strategy). `max_chars` is the character budget (used as the hard
 /// limit for every chunk; for Kokoro this is resolved per-language from
 /// `char_limits_by_lang`, e.g. 2300 for Italian, 1100 for Japanese).
+/// Join consecutive paragraphs while they still fit the budget.
+///
+/// The default rule ("never merge two paragraphs into one chunk": a paragraph
+/// break is where a narrator pauses) stays the rule for every engine. Zonos can
+/// afford longer requests — the ceiling is 2000 frames, about 133 s — and every
+/// block boundary is a fresh prosody decision, which is audible as the voice
+/// changing. This helper is opt-in and additive: without it nothing changes.
+pub fn merge_paragraphs(text: &str, max_chars: usize) -> String {
+    let budget = if max_chars == 0 { MAX_CHARS_PER_CHUNK } else { max_chars };
+    let mut out = String::new();
+    let mut current = String::new();
+    for paragraph in split_paragraphs(text) {
+        let paragraph = paragraph.trim();
+        if paragraph.is_empty() {
+            continue;
+        }
+        let joined_len = if current.is_empty() {
+            paragraph.chars().count()
+        } else {
+            current.chars().count() + 1 + paragraph.chars().count()
+        };
+        if joined_len <= budget {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(paragraph);
+        } else {
+            if !current.is_empty() {
+                out.push_str(&current);
+                out.push('\n');
+            }
+            current = paragraph.to_string();
+        }
+    }
+    if !current.is_empty() {
+        out.push_str(&current);
+    }
+    out
+}
+
 pub fn chunk_text(text: &str, max_words: usize, max_chars: usize) -> Vec<String> {
     let effective_max_chars = if max_chars == 0 { MAX_CHARS_PER_CHUNK } else { max_chars };
     let mut final_chunks: Vec<String> = Vec::new();
@@ -455,6 +495,24 @@ mod tests {
     use super::*;
 
     const TEST_MAX_CHARS: usize = 1530;
+
+    #[test]
+    fn merging_paragraphs_stops_at_the_budget() {
+        let text = "Prima.\n\nSeconda.\n\nTerza, molto piu' lunga delle altre due messe insieme.";
+        // Wide budget: every paragraph joins into one block.
+        let merged = merge_paragraphs(text, 1000);
+        assert_eq!(merged.lines().count(), 1, "{merged:?}");
+        assert!(merged.contains("Prima.") && merged.contains("Terza"), "{merged:?}");
+
+        // Tight budget: the first two fit together, the long one stands alone.
+        let merged = merge_paragraphs(text, 20);
+        assert!(merged.lines().count() >= 2, "{merged:?}");
+        assert!(merged.contains("Prima.") && merged.contains("Terza"), "{merged:?}");
+
+        // The default chunker is untouched: two paragraphs never become one chunk.
+        let chunks = chunk_text(text, 1000, 1000);
+        assert!(chunks.len() >= 2, "{chunks:?}");
+    }
 
     #[test]
     fn empty_text_yields_one_chunk() {
