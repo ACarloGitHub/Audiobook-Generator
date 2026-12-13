@@ -1,5 +1,5 @@
 {
-  "version": "1.7.0",
+  "version": "1.8.0",
   "last_verified": "2026-12-08",
   "engines": {
     "qwen3tts": {
@@ -535,7 +535,56 @@
         "https://github.com/ServeurpersoCom/qwentts.cpp (runtime, MIT)",
         "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/main/generation_config.json (parameter source of truth)",
         "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice (official model card: instruct support, speaker native languages, evaluation max_new_tokens=2048 - verified 2026-07-23)"
-      ]
+      ],
+      "complaint_map": {
+        "verified": "2026-12-08",
+        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
+        "controls_source": "the engine's natural-language instruction (--instruct), Custom Voice and Voice Design variants only",
+        "rows": [
+          {
+            "complaint": "speaks too slowly / too fast",
+            "target": "character",
+            "kind": "instruct",
+            "knob": "instruct",
+            "how": "params.instruct in plain language, e.g. \"Read this more slowly.\" Custom Voice and Voice Design only: the Base variants take no instruction"
+          },
+          {
+            "complaint": "sounds too young / too old",
+            "target": "character",
+            "kind": "instruct",
+            "knob": "instruct",
+            "how": "params.instruct, e.g. \"Read this as an older man with a tired voice.\""
+          },
+          {
+            "complaint": "too high / too low",
+            "target": "character",
+            "kind": "instruct",
+            "knob": "instruct",
+            "how": "params.instruct, e.g. \"Use a lower, chestier voice.\" A casting sample reports the median f0 of each candidate (voice action=audition)"
+          },
+          {
+            "complaint": "flat, no expression",
+            "target": "character",
+            "kind": "instruct",
+            "knob": "instruct",
+            "how": "params.instruct, e.g. \"Read this with feeling, not flat.\" There is no list of emotions to pick from: the range of the instruction is the language"
+          },
+          {
+            "complaint": "too dramatic / overacted",
+            "target": "character",
+            "kind": "instruct",
+            "knob": "instruct",
+            "how": "params.instruct, e.g. \"Read this plainly, without theatrics.\""
+          },
+          {
+            "complaint": "has an accent that does not fit",
+            "target": "voice",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine has no accent control, and an instruction cannot replace an accent: the voice (a reference clip, or one of the Custom Voice presets) is the accent, so choose another voice"
+          }
+        ]
+      }
     },
     "outetts": {
       "display_name": "OuteTTS 0.6B",
@@ -743,7 +792,56 @@
         "https://github.com/edwko/OuteTTS (Python reference implementation)",
         "https://huggingface.co/OuteAI/Llama-OuteTTS-1.0-1B-GGUF (1B sister model, CC-BY-NC-SA-4.0 NON-COMMERCIAL — NOT compatible with our distribution)"
       ],
-      "notes": "Italian is officially in the high-training-data list. CRITICAL: repetition_penalty must use rep_window=64, not whole context, otherwise broken output. Optimal audio length ~42s (8192 tokens), best results up to 7000 tokens."
+      "notes": "Italian is officially in the high-training-data list. CRITICAL: repetition_penalty must use rep_window=64, not whole context, otherwise broken output. Optimal audio length ~42s (8192 tokens), best results up to 7000 tokens.",
+      "complaint_map": {
+        "verified": "2026-12-08",
+        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
+        "controls_source": "OuteTTS takes no direction and exposes no speed, age or pitch control",
+        "rows": [
+          {
+            "complaint": "speaks too slowly / too fast",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+          },
+          {
+            "complaint": "sounds too young / too old",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
+          },
+          {
+            "complaint": "too high / too low",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
+          },
+          {
+            "complaint": "flat, no expression",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
+          },
+          {
+            "complaint": "too dramatic / overacted",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
+          },
+          {
+            "complaint": "has an accent that does not fit",
+            "target": "voice",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
+          }
+        ]
+      }
     },
     "voxcpm2": {
       "display_name": "VoxCPM2",
@@ -943,7 +1041,56 @@
         "https://github.com/tc-mb/llama.cpp-omni (official GGUF runtime fork, commit b9d15b8, compiled unmodified)",
         "https://huggingface.co/DennisHuang648/VoxCPM2-GGUF (GGUF conversion linked from the official README, URLs verified 2026-07-19)"
       ],
-      "notes": "Both GGUF files (BaseLM + Acoustic) are required. VRAM ~4.5-6 GB measured on RTX 3090 (Q8_0 + F16 acoustic). RTF 0.21-0.24 measured on RTX 3090. Voice Design results vary between runs; 1-3 attempts recommended by upstream. Voice consistency across chunks (official usage guide): without a reference audio the model generates a RANDOM voice on every call - to keep one timbre across a whole book, reuse the same reference audio (cloning modes) or accept variation (Voice Design). REMOVED 2026-07-23 (owner decision): the --temperature knob is undocumented upstream (the official Python API does not expose it) so it is no longer exposed; the engine always runs with its runtime default 1.0."
+      "notes": "Both GGUF files (BaseLM + Acoustic) are required. VRAM ~4.5-6 GB measured on RTX 3090 (Q8_0 + F16 acoustic). RTF 0.21-0.24 measured on RTX 3090. Voice Design results vary between runs; 1-3 attempts recommended by upstream. Voice consistency across chunks (official usage guide): without a reference audio the model generates a RANDOM voice on every call - to keep one timbre across a whole book, reuse the same reference audio (cloning modes) or accept variation (Voice Design). REMOVED 2026-07-23 (owner decision): the --temperature knob is undocumented upstream (the official Python API does not expose it) so it is no longer exposed; the engine always runs with its runtime default 1.0.",
+      "complaint_map": {
+        "verified": "2026-12-08",
+        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
+        "controls_source": "VoxCPM2 takes no direction and exposes no speed, age or pitch control",
+        "rows": [
+          {
+            "complaint": "speaks too slowly / too fast",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+          },
+          {
+            "complaint": "sounds too young / too old",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
+          },
+          {
+            "complaint": "too high / too low",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
+          },
+          {
+            "complaint": "flat, no expression",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
+          },
+          {
+            "complaint": "too dramatic / overacted",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
+          },
+          {
+            "complaint": "has an accent that does not fit",
+            "target": "voice",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
+          }
+        ]
+      }
     },
     "audio8": {
       "display_name": "Audio8-TTS-Realistic 0.6B",
@@ -1099,7 +1246,56 @@
         "https://github.com/0xShug0/audio.cpp (runtime, Apache-2.0, commit c0cd77fa; family audio8_tts, community port by @jasonchen31)",
         "Local measurement 2026-11-01: RTF 0.23-0.28 on RTX 3090 with the Q8_0 build, ~5 GB VRAM, Italian text, two reference voices"
       ],
-      "notes": "Voice cloning only: without a reference recording the model invents a new voice on every call, which is unusable for a book, so the plugin always requires a reference plus its transcript. The engine reproduces the reference's speaking pace and pauses, so the audio length depends on the narrator, not on the text alone; use a 10-30 s continuous recording with about 20-30 spoken words, because pauses in the sample are copied and a longer sample eats the 2048-token context. audio.cpp exposes no repetition-penalty knob in this family; loop tests on 2026-11-01 showed the observed incoherences came from the internal text chunker, not from the sampler. Not yet exercised: Linux/macOS builds, 30 s reference with a 400-char block (context budget), streaming mode."
+      "notes": "Voice cloning only: without a reference recording the model invents a new voice on every call, which is unusable for a book, so the plugin always requires a reference plus its transcript. The engine reproduces the reference's speaking pace and pauses, so the audio length depends on the narrator, not on the text alone; use a 10-30 s continuous recording with about 20-30 spoken words, because pauses in the sample are copied and a longer sample eats the 2048-token context. audio.cpp exposes no repetition-penalty knob in this family; loop tests on 2026-11-01 showed the observed incoherences came from the internal text chunker, not from the sampler. Not yet exercised: Linux/macOS builds, 30 s reference with a 400-char block (context budget), streaming mode.",
+      "complaint_map": {
+        "verified": "2026-12-08",
+        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
+        "controls_source": "Audio8-TTS takes no direction and exposes no speed, age or pitch control",
+        "rows": [
+          {
+            "complaint": "speaks too slowly / too fast",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+          },
+          {
+            "complaint": "sounds too young / too old",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
+          },
+          {
+            "complaint": "too high / too low",
+            "target": "character",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
+          },
+          {
+            "complaint": "flat, no expression",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
+          },
+          {
+            "complaint": "too dramatic / overacted",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
+          },
+          {
+            "complaint": "has an accent that does not fit",
+            "target": "voice",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
+          }
+        ]
+      }
     },
     "zonos3": {
       "display_name": "ZONOS3-Mini",
@@ -2055,6 +2251,96 @@
           "speaking_rate": 15.6,
           "measured": "2026-12-08 on one 26.9 s Italian paragraph read by Ginevra_it_F_1: -21.59 LUFS, 15.6 utf-8 bytes/s, full-band audio (44.1 kHz), so fmax sits in the top bucket. Values are sent as condition_values and the engine maps them to buckets with bisect_right."
         }
+      },
+      "complaint_map": {
+        "verified": "2026-12-08",
+        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
+        "controls_source": "GET /v2/controls on the running engine: 25 cursors in 6 groups (Who, Accent, Texture, Room, Delivery, Mood) and 15 accents, read 2026-12-08. The cursor ids and safe ranges are NOT copied here as truth: every cursor row is checked against the control list the installed bundle declares when the map is read.",
+        "rows": [
+          {
+            "complaint": "speaks too slowly / too fast",
+            "target": "character",
+            "kind": "cursor",
+            "knob": "pace",
+            "safe": [
+              -2,
+              2
+            ],
+            "how": "raise the pace cursor to speed the character up, lower it to slow it down. One dose per character is plenty because doses add up: gender -2 + pace -1 + sad 2 together turned a 5.2 s sentence into 7.9 s (measured 2026-12-08)"
+          },
+          {
+            "complaint": "the whole book drags",
+            "target": "book",
+            "kind": "parameter",
+            "knob": "speaking_rate",
+            "how": "the pinned prosody condition in utf-8 bytes per second (Italian narration measures 15.6; lower is slower). It is one value for the whole book and it also sizes the blocks, so it belongs to the book setup, never to a single character"
+          },
+          {
+            "complaint": "sounds too young / too old",
+            "target": "character",
+            "kind": "cursor",
+            "knob": "age",
+            "safe": [
+              -2,
+              2
+            ],
+            "how": "positive ages the voice, negative makes it younger; one dose at a time"
+          },
+          {
+            "complaint": "too high / too low",
+            "target": "character",
+            "kind": "cursor",
+            "knob": "pitch",
+            "safe": [
+              -2,
+              2
+            ],
+            "how": "positive raises the pitch, negative lowers it. A casting sample reports the median f0 of each candidate (voice action=audition), so you know where the voice starts"
+          },
+          {
+            "complaint": "flat, no expression",
+            "target": "character",
+            "kind": "cursor",
+            "knob": "lively",
+            "safe": [
+              -8,
+              8
+            ],
+            "how": "raise `lively` (delivery) for more life, or `arousal` (mood, safe -4..4) for more energy. Raising the temperature instead mostly adds variation between runs, not acting"
+          },
+          {
+            "complaint": "too dramatic / overacted",
+            "target": "character",
+            "kind": "parameter",
+            "knob": "temperature",
+            "how": "lower it: 0.5 was measured to halve the brightness spread between blocks (673 Hz against 1203 Hz at the 0.75 default). Bring the mood cursors (`arousal`, `valence`, `angry`) towards 0 as well"
+          },
+          {
+            "complaint": "no intonation / too sing-song",
+            "target": "character",
+            "kind": "cursor",
+            "knob": "range",
+            "safe": [
+              -2,
+              2
+            ],
+            "how": "`range` is the Intonation cursor: positive widens the melodic range, negative flattens it"
+          },
+          {
+            "complaint": "too bright and harsh, or too muffled",
+            "target": "book",
+            "kind": "parameter",
+            "knob": "fmax",
+            "how": "bandwidth in Hz: 20000 is the measured default and keeps the full band, 4000 measured much duller and more muffled (centroid 2073 Hz against 1265 Hz). Changing it mid-book changes the timbre between blocks, so it belongs to the book setup"
+          },
+          {
+            "complaint": "has an accent that does not fit",
+            "target": "voice",
+            "kind": "voice_change",
+            "knob": null,
+            "why_not": "the installed voice-design bundle declares 15 accents (North America, England, Scotland, Ireland, Wales, Australia, India, Hindi, Spanish, French, Portuguese, German, Vietnamese, Polish, Mandarin) and none is Italian: for an Italian reading the accent is the voice itself. A Spanish or French accent dose makes it worse, not Italian, so change voice or clone a reference"
+          }
+        ]
       }
     }
   },

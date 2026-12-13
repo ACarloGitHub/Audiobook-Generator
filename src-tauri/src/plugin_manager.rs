@@ -438,6 +438,16 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
     params
 }
 
+/// The "complaint -> knob" map the registry declares for an engine, if any.
+///
+/// It answers the question an agent cannot answer by itself: the listener says
+/// "too slow", "too old", "flat", "too dramatic" — which knob moves? The rows
+/// name cursors, parameters or a natural-language instruction, and the ones with
+/// no knob say so instead of inventing one.
+pub fn complaint_map(engine_id: &str) -> Option<serde_json::Value> {
+    registry_engine(engine_id)?.get("complaint_map").cloned()
+}
+
 /// Prosody conditioning the engine pins on every request, read-only.
 ///
 /// These are not settings the user chooses: the values are measured once and

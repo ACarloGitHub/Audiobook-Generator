@@ -577,6 +577,7 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 .or_else(|| session.params.get("device").cloned());
             let conditions = audiobook_generator_lib::plugin_manager::condition_defaults(engine);
             let voice_design = voice_design_block(engine, device).await;
+            let complaint_map = complaint_map_block(engine, &voice_design);
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "engine": d.engine_id,
                 "chunk_max_chars": d.chunk_max_chars,
@@ -588,6 +589,7 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 "conditions": conditions,
                 "conditions_note": "Pinned on every request so the engine does not re-decide prosody per block; read-only, measured on the real engine.",
                 "voice_design": voice_design,
+                "complaint_map": complaint_map,
                 "how_to_set": "configure action=set with params as an object of name -> value; voice-design doses go in params.steer as a JSON object of cursor id -> number",
             }))?)
         }
@@ -2395,6 +2397,98 @@ fn validate_parameter_payload(
     Ok(())
 }
 
+/// The "complaint -> knob" map returned by `configure action=get_parameters`.
+///
+/// The rows are written once in the registry (English, with the date they were
+/// verified), but a row that names a voice-design cursor is only true if the
+/// bundle the user actually installed declares that cursor. So every cursor row
+/// is checked against the control list the engine reported: present, absent (with
+/// the reason) or unknown (the engine could not be asked, with its reason). A row
+/// is never invented and never silently dropped.
+fn complaint_map_block(engine: &str, voice_design: &serde_json::Value) -> serde_json::Value {
+    let Some(map) = audiobook_generator_lib::plugin_manager::complaint_map(engine) else {
+        return serde_json::json!({
+            "available": false,
+            "reason": "the registry declares no complaint map for this engine"
+        });
+    };
+    let design_available = voice_design
+        .get("available")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let design_reason = voice_design
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("the engine did not report its voice-design controls")
+        .to_string();
+    let declared: Vec<&str> = voice_design
+        .get("controls")
+        .and_then(|c| c.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|c| c.get("id").and_then(|i| i.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let rows: Vec<serde_json::Value> = map
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            let mut row = match row {
+                serde_json::Value::Object(obj) => serde_json::Value::Object(obj),
+                other => other,
+            };
+            let is_cursor = row.get("kind").and_then(|k| k.as_str()) == Some("cursor");
+            let knob = row
+                .get("knob")
+                .and_then(|k| k.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if is_cursor {
+                let (availability, reason) = if !design_available {
+                    (
+                        serde_json::json!("unknown"),
+                        Some(format!(
+                            "this row names the '{knob}' cursor, but the engine could not report its controls: {design_reason}"
+                        )),
+                    )
+                } else if declared.contains(&knob.as_str()) {
+                    (serde_json::json!(true), None)
+                } else {
+                    (
+                        serde_json::json!(false),
+                        Some(format!(
+                            "the installed voice-design bundle declares no '{knob}' control, so this row cannot be honoured on this bundle"
+                        )),
+                    )
+                };
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("available".into(), availability);
+                    if let Some(reason) = reason {
+                        obj.insert("reason".into(), serde_json::json!(reason));
+                    }
+                }
+            } else if let Some(obj) = row.as_object_mut() {
+                obj.insert("available".into(), serde_json::json!(true));
+            }
+            row
+        })
+        .collect();
+
+    serde_json::json!({
+        "available": true,
+        "verified": map.get("verified"),
+        "note": map.get("note"),
+        "controls_source": map.get("controls_source"),
+        "availability_legend": "true = the knob exists now; false = this bundle does not declare it; \"unknown\" = the engine could not be asked, and the reason says why",
+        "rows": rows,
+    })
+}
+
 /// The voice-design block returned by `configure action=get_parameters`.
 ///
 /// The control list is never copied into our files: it is read from the running
@@ -2476,7 +2570,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "configure",
-            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set. get_parameters also reports the startup parameters (e.g. device gpu/cpu) and, for engines that offer one, a 'voice_design' block listing the voice-design cursors the engine declares, each with id, label, group, range and safe range: read that block BEFORE trying to shape a voice, and send the doses in params.steer as a JSON object of cursor id -> number. Unknown parameter names and out-of-range values are rejected with the accepted range.",
+            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set. get_parameters also reports the startup parameters (e.g. device gpu/cpu) and, for engines that offer one, a 'voice_design' block listing the voice-design cursors the engine declares, each with id, label, group, range and safe range: read that block BEFORE trying to shape a voice, and send the doses in params.steer as a JSON object of cursor id -> number. get_parameters also returns a 'complaint_map' with one row per thing a listener complains about (too slow, too old, too high, flat, too dramatic, wrong accent): read it when the user complains instead of guessing a knob, and honour its 'available' flag — false or \"unknown\" means this engine or this bundle cannot do it, and the row says why. Unknown parameter names and out-of-range values are rejected with the accepted range.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3104,6 +3198,107 @@ mod tests {
             description.contains("ear decides") && description.contains("never records a verdict"),
             "the description must carry the casting rule: {description}"
         );
+    }
+
+    #[test]
+    fn the_complaint_map_is_only_true_for_a_cursor_the_bundle_declares() {
+        // The live control list read from the engine on 2026-12-08 (ids only).
+        let controls: Vec<serde_json::Value> = [
+            "gender", "age", "pitch", "range", "projection", "pace", "chatty", "lively", "valence",
+            "arousal", "angry", "happy", "sad", "calm", "scared", "confused", "deep", "bright",
+        ]
+        .iter()
+        .map(|id| json!({ "id": id }))
+        .collect();
+        let block = complaint_map_block(
+            "ZONOS3-Mini",
+            &json!({ "available": true, "controls": controls }),
+        );
+        assert_eq!(block["available"], json!(true));
+        let rows = block["rows"].as_array().expect("rows");
+        assert!(rows.len() >= 6, "{rows:?}");
+        for row in rows {
+            assert!(row["complaint"].is_string(), "{row}");
+            assert!(row["target"].is_string(), "{row}");
+            assert_eq!(row["available"], json!(true), "declared bundle: {row}");
+        }
+        let pace = rows
+            .iter()
+            .find(|r| r["knob"] == json!("pace"))
+            .expect("a pace row");
+        assert_eq!(pace["safe"], json!([-2, 2]));
+        // The accent has no knob, and the row says why instead of inventing one.
+        let accent = rows
+            .iter()
+            .find(|r| r["kind"] == json!("voice_change"))
+            .expect("the accent row");
+        assert_eq!(accent["knob"], json!(null));
+        assert!(
+            accent["why_not"].as_str().unwrap().contains("none is Italian"),
+            "{accent}"
+        );
+    }
+
+    #[test]
+    fn a_cursor_the_bundle_does_not_declare_is_reported_as_unavailable() {
+        // Only some of the controls the map names: pace must not be claimed.
+        let block = complaint_map_block(
+            "ZONOS3-Mini",
+            &json!({ "available": true, "controls": [{ "id": "gender" }, { "id": "age" }] }),
+        );
+        let pace = block["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["knob"] == json!("pace"))
+            .expect("a pace row");
+        assert_eq!(pace["available"], json!(false));
+        assert!(
+            pace["reason"].as_str().unwrap().contains("'pace'"),
+            "the reason must name the missing cursor: {pace}"
+        );
+    }
+
+    #[test]
+    fn when_the_engine_cannot_report_its_controls_the_cursor_rows_say_unknown() {
+        let block = complaint_map_block(
+            "ZONOS3-Mini",
+            &json!({ "available": false, "reason": "the ZONOS3-Mini model files are not installed" }),
+        );
+        let rows = block["rows"].as_array().unwrap();
+        let cursor = rows
+            .iter()
+            .find(|r| r["kind"] == json!("cursor"))
+            .expect("a cursor row");
+        assert_eq!(cursor["available"], json!("unknown"));
+        assert!(
+            cursor["reason"]
+                .as_str()
+                .unwrap()
+                .contains("model files are not installed"),
+            "{cursor}"
+        );
+        // A parameter row is still true: the parameter exists whatever the bundle.
+        let parameter = rows
+            .iter()
+            .find(|r| r["kind"] == json!("parameter"))
+            .expect("a parameter row");
+        assert_eq!(parameter["available"], json!(true));
+    }
+
+    #[test]
+    fn an_engine_without_direction_says_so_instead_of_naming_a_cursor() {
+        let block = complaint_map_block("Audio8-TTS-Realistic Q8_0", &json!({}));
+        let rows = block["rows"].as_array().expect("rows");
+        assert!(rows.iter().all(|r| r["kind"] != json!("cursor")), "{rows:?}");
+        for row in rows {
+            let has_knob = row["knob"].is_string();
+            let explains = row["why_not"].is_string();
+            assert!(
+                has_knob || explains,
+                "a row must name a knob or say why there is none: {row}"
+            );
+        }
     }
 
     fn archive_with_one_voice() -> voice_archive::Archive {
