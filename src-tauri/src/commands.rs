@@ -529,16 +529,9 @@ pub async fn retry_failed_chunks(
             &chapter,
             *idx,
         ) {
-            retry_voice = piece.voice;
-            retry_reference = piece.reference_audio;
-            match piece.steer {
-                Some(steer) => {
-                    retry_extra.insert("steer".into(), steer);
-                }
-                None => {
-                    retry_extra.remove("steer");
-                }
-            }
+            retry_voice = piece.voice.clone();
+            retry_reference = piece.reference_audio.clone();
+            piece.apply_to(&mut retry_extra);
         }
         let request = SynthesizeRequest {
             text: text.clone(),

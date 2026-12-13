@@ -225,6 +225,37 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
                 ));
             }
         }
+        // Voice Design builds the voice from a description: it has no presets,
+        // and it ignores a reference clip. Saying so now is cheaper than
+        // generating a chapter with a voice nobody chose.
+        if engine.as_deref().map(is_voice_design).unwrap_or(false) {
+            if has_voice {
+                errors.push(format!(
+                    "cast '{id}' uses the preset voice '{}', but the Voice Design variant has no preset voices: describe the character's voice in direction.instruct",
+                    member.voice.clone().unwrap_or_default()
+                ));
+            } else if has_reference {
+                warnings.push(format!(
+                    "cast '{id}' points at a reference clip, but the Voice Design variant builds the voice from its description: the clip is ignored"
+                ));
+            }
+        }
+        // Each Qwen variant takes one kind of voice, and using the other kind is
+        // not an error in the file (it may have been written for another
+        // engine): it is a warning, because the voice cannot be honoured.
+        if let Some(engine) = engine.as_deref() {
+            if is_voice_clone(engine) && has_voice && !has_reference {
+                warnings.push(format!(
+                    "cast '{id}' uses the preset voice '{}', but the Base variant clones a clip and has no presets: the session reference is used instead",
+                    member.voice.clone().unwrap_or_default()
+                ));
+            }
+            if is_custom_voice(engine) && has_reference && !has_voice {
+                warnings.push(format!(
+                    "cast '{id}' points at a reference clip, but the Custom Voice variant has no cloning: the clip is ignored, so give this character a preset voice"
+                ));
+            }
+        }
         if has_reference {
             let path = Path::new(member.reference_audio.as_deref().unwrap_or_default());
             if !path.exists() {
@@ -333,6 +364,19 @@ fn is_zonos(engine: &str) -> bool {
 
 fn is_qwen(engine: &str) -> bool {
     engine.starts_with("Qwen3-TTS")
+}
+
+fn is_voice_design(engine: &str) -> bool {
+    engine.contains("VoiceDesign")
+}
+
+fn is_custom_voice(engine: &str) -> bool {
+    engine.contains("CustomVoice")
+}
+
+/// Qwen's voice-cloning variant: it speaks a clip and knows no presets.
+fn is_voice_clone(engine: &str) -> bool {
+    is_qwen(engine) && !is_custom_voice(engine) && !is_voice_design(engine)
 }
 
 fn validate_direction(
@@ -637,6 +681,11 @@ pub struct Speaker {
     pub id: String,
     pub voice: Option<String>,
     pub reference_audio: Option<String>,
+    /// Transcript of `reference_audio`, when the archive knows it. Cloning
+    /// engines that read the reference text (Qwen Base in ICL mode) need it
+    /// paired with the right clip, so it travels with the speaker and never
+    /// with the book.
+    pub transcript: Option<String>,
     pub direction: Option<Direction>,
 }
 
@@ -812,6 +861,18 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
             }
         }
     }
+    // The transcript belongs to the clip, not to the character: it is read from
+    // the archive entry, and only for characters that actually came from there.
+    let mut transcripts: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for member in &cast.cast {
+        let Some(reference) = member.voice_ref.as_deref() else { continue };
+        let Some(entry) = crate::voice_archive::find(&archive, reference) else { continue };
+        if let Some(text) = entry.transcript.as_deref().map(str::trim) {
+            if !text.is_empty() {
+                transcripts.insert(member.id.clone(), text.to_string());
+            }
+        }
+    }
     let mut speakers = std::collections::HashMap::new();
     for member in &cast.cast {
         speakers.insert(
@@ -820,6 +881,7 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
                 id: member.id.clone(),
                 voice: member.voice.clone(),
                 reference_audio: member.reference_audio.clone(),
+                transcript: transcripts.get(&member.id).cloned(),
                 direction: member.direction.clone(),
             },
         );
@@ -898,7 +960,51 @@ pub fn piece_for(book_dir: &Path, chapter: &str, index: usize) -> Option<Piece> 
 pub struct PieceVoice {
     pub voice: Option<String>,
     pub reference_audio: Option<String>,
+    /// Transcript of `reference_audio`, so a retry feeds the clone exactly what
+    /// the first run did.
+    pub transcript: Option<String>,
+    /// ZONOS3-Mini cursor doses.
     pub steer: Option<String>,
+    /// Qwen3-TTS natural-language instruction.
+    pub instruct: Option<String>,
+}
+
+impl PieceVoice {
+    /// The engine settings a retry must use, written into `extra` so the block
+    /// comes back exactly as it was first spoken.
+    ///
+    /// A retry of a cast block must not inherit the book-wide direction: the
+    /// instruction and the cursor doses are the character's, so when the piece
+    /// has none the session's are removed rather than kept. The transcript goes
+    /// with the clip it belongs to.
+    pub fn apply_to(&self, extra: &mut std::collections::HashMap<String, String>) {
+        match &self.steer {
+            Some(value) => {
+                extra.insert("steer".into(), value.clone());
+            }
+            None => {
+                extra.remove("steer");
+            }
+        }
+        match &self.instruct {
+            Some(value) => {
+                extra.insert("instruct".into(), value.clone());
+            }
+            None => {
+                extra.remove("instruct");
+            }
+        }
+        if self.reference_audio.is_some() {
+            match &self.transcript {
+                Some(value) => {
+                    extra.insert("ref_text".into(), value.clone());
+                }
+                None => {
+                    extra.remove("ref_text");
+                }
+            }
+        }
+    }
 }
 
 pub fn piece_voice(
@@ -935,7 +1041,14 @@ pub fn piece_voice(
     Some(PieceVoice {
         voice: speaker.voice.clone(),
         reference_audio: speaker.reference_audio.clone(),
+        transcript: speaker.transcript.clone(),
         steer,
+        instruct: piece
+            .direction
+            .as_ref()
+            .or(speaker.direction.as_ref())
+            .and_then(|direction| direction.instruct.clone())
+            .filter(|text| !text.trim().is_empty()),
     })
 }
 
@@ -1547,6 +1660,202 @@ mod tests {
         assert!(dante.direction.is_some());
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn a_plan_reads_the_transcript_of_an_archived_voice() {
+        let dir = temp_book("plan-transcript");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: Some("nonno".into()),
+                cast: vec![CastMember {
+                    id: "nonno".into(),
+                    name: None,
+                    voice_ref: Some("nonno-solenne".into()),
+                    voice: None,
+                    reference_audio: None,
+                    direction: None,
+                }],
+            },
+        )
+        .unwrap();
+        let archive = temp_book("plan-transcript-archive");
+        let mut voices = crate::voice_archive::Archive::default();
+        voices.voices.push(crate::voice_archive::VoiceEntry {
+            id: "nonno-solenne".into(),
+            name: "Nonno solenne".into(),
+            description: None,
+            engine_id: Some("Qwen3-TTS-12Hz-0.6B-Base".into()),
+            language: Some("Italian".into()),
+            voice: None,
+            reference_audio: None,
+            transcript: Some("Cinquant'anni fa, in questo cortile.".into()),
+            tags: Vec::new(),
+            created_at: None,
+            used_in: Vec::new(),
+        });
+        crate::voice_archive::save(&archive, &voices).unwrap();
+
+        let plan = load_plan(&dir, &archive).unwrap().expect("a cast exists");
+        let speaker = plan.speaker("nonno").unwrap();
+        assert_eq!(
+            speaker.transcript.as_deref(),
+            Some("Cinquant'anni fa, in questo cortile.")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    fn cast_with_direction(id: &str, direction: Option<Direction>) -> CastMember {
+        CastMember {
+            id: id.into(),
+            name: None,
+            voice_ref: None,
+            voice: Some("serena".into()),
+            reference_audio: None,
+            direction,
+        }
+    }
+
+    fn qwen_instruct(text: &str) -> Direction {
+        Direction {
+            instruct: Some(text.into()),
+            ..Direction::default()
+        }
+    }
+
+    #[test]
+    fn a_retry_gives_back_the_instruction_of_the_character() {
+        let dir = temp_book("pieces-instruct");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: Some("narratore".into()),
+                cast: vec![
+                    cast_with_direction("narratore", None),
+                    cast_with_direction("dante", Some(qwen_instruct("Read this angrily"))),
+                ],
+            },
+        )
+        .unwrap();
+        save_pieces(
+            &dir,
+            &PieceList {
+                version: 1,
+                chapter: "Canto I".into(),
+                pieces: vec![Piece {
+                    index: 0,
+                    speaker: "dante".into(),
+                    direction: None,
+                    chars: 10,
+                    file: None,
+                }],
+            },
+        )
+        .unwrap();
+        let archive = temp_book("pieces-instruct-archive");
+        let piece = piece_voice(&dir, &archive, "Canto I", 0).expect("the piece exists");
+        assert_eq!(
+            piece.instruct.as_deref(),
+            Some("Read this angrily"),
+            "the character's instruction must survive a retry"
+        );
+
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("instruct".into(), "Read calmly".into());
+        extra.insert("steer".into(), "{\"pace\":1}".into());
+        extra.insert("ref_text".into(), "the session transcript".into());
+        piece.apply_to(&mut extra);
+        assert_eq!(
+            extra.get("instruct").map(String::as_str),
+            Some("Read this angrily")
+        );
+        assert!(extra.get("steer").is_none(), "Qwen has no cursor doses: {extra:?}");
+        // No clip of its own: the session's transcript stays with the session's clip.
+        assert_eq!(
+            extra.get("ref_text").map(String::as_str),
+            Some("the session transcript")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn a_retry_of_a_character_without_a_direction_drops_the_book_wide_instruction() {
+        let dir = temp_book("pieces-no-instruct");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta::default(),
+                default_speaker: Some("narratore".into()),
+                cast: vec![cast_with_direction("narratore", None)],
+            },
+        )
+        .unwrap();
+        save_pieces(
+            &dir,
+            &PieceList {
+                version: 1,
+                chapter: "Canto I".into(),
+                pieces: vec![Piece {
+                    index: 0,
+                    speaker: "narratore".into(),
+                    direction: None,
+                    chars: 10,
+                    file: None,
+                }],
+            },
+        )
+        .unwrap();
+        let archive = temp_book("pieces-no-instruct-archive");
+        let piece = piece_voice(&dir, &archive, "Canto I", 0).unwrap();
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("instruct".into(), "Read with a whisper".into());
+        piece.apply_to(&mut extra);
+        assert!(
+            extra.get("instruct").is_none(),
+            "a character with no direction must not inherit the narrator's: {extra:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn voice_design_rejects_a_preset_voice_and_warns_about_a_clip() {
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "Qwen3-TTS-12Hz-1.7B-VoiceDesign" },
+            "cast": [
+                { "id": "narratore", "voice": "serena" },
+                { "id": "dante", "reference_audio": "x.wav" }
+            ],
+            "marks": []
+        }));
+        let mut context = ctx("Qwen3-TTS-12Hz-1.7B-VoiceDesign", Some(book()));
+        context.voices = Vec::new();
+        let report = validate(&document, &context);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("has no preset voices")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("the clip is ignored")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]

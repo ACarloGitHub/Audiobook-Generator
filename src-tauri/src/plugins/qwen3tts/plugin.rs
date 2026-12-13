@@ -341,6 +341,34 @@ pub fn synthesize_book(
             cb("Text extraction/chunking changed: previous chunk records were discarded, the book will be re-synthesized.");
         }
     }
+    // The book's level: one value for the whole book, written once and reused by
+    // every engine, so a job resumed later does not move. Whatever target the
+    // profile already records wins, even if another engine wrote it.
+    let loudness_target =
+        crate::audio_profile::loudness_target_for(output_dir, &plugin.variant_name);
+
+    // The cast, if this book has one: read once, and every chapter cut at its
+    // marks. Without a cast nothing below changes: one voice, as always.
+    let plan = crate::direction::load_plan(
+        output_dir,
+        &crate::config::paths::reference_voices_dir(),
+    )
+    .ok()
+    .flatten();
+    let mode = plugin.parse_variant_mode();
+    if let Some(p) = plan.as_ref() {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(&format!(
+                "Cast found: {} characters, default speaker '{}'",
+                p.speakers.len(),
+                p.default_speaker
+            ));
+        }
+    }
+    // A character with no description of its own falls back to the book-wide
+    // instruction (Voice Design only); say it once per character, not per block.
+    let mut warned_speakers: Vec<String> = Vec::new();
+
     let mut done_count = 0usize;
     let mut failed_count = 0usize;
     let mut rate_guard = crate::audio_check::RateGuard::new();
@@ -356,19 +384,77 @@ pub fn synthesize_book(
         let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
         std::fs::create_dir_all(&chapter_dir)?;
 
-        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars, language);
+        // One voice per segment: the chapter is cut at its marks, then each
+        // segment is chunked with the usual budget. Without a cast the whole
+        // chapter is a single segment that keeps the voice from the caller.
+        // The instruction is resolved here, once per segment, because the engine
+        // takes it as text: there is nothing to translate into engine terms.
+        let work: Vec<(
+            String,
+            Option<String>,
+            Option<String>,
+            Option<crate::direction::Direction>,
+        )> = match plan.as_ref() {
+            Some(p) => {
+                let cut = crate::direction::segments(
+                    &chapter.text,
+                    p.marks_for(&chapter.title),
+                    &p.default_speaker,
+                );
+                let cut = if cut.is_empty() {
+                    vec![crate::direction::Segment {
+                        text: chapter.text.clone(),
+                        speaker: p.default_speaker.clone(),
+                        direction: None,
+                    }]
+                } else {
+                    cut
+                };
+                let mut items = Vec::new();
+                for segment in cut {
+                    let speaker_default = p
+                        .speaker(&segment.speaker)
+                        .and_then(|s| s.direction.clone());
+                    let chosen = segment.direction.clone().or(speaker_default);
+                    let instruct = chosen
+                        .as_ref()
+                        .and_then(|d| d.instruct.clone())
+                        .filter(|text| !text.trim().is_empty());
+                    for piece in
+                        chunker::chunk_text(&segment.text, max_words, max_chars, language)
+                    {
+                        items.push((
+                            piece,
+                            Some(segment.speaker.clone()),
+                            instruct.clone(),
+                            chosen.clone(),
+                        ));
+                    }
+                }
+                items
+            }
+            None => chunker::chunk_text(&chapter.text, max_words, max_chars, language)
+                .into_iter()
+                .map(|text| (text, None, None, None))
+                .collect(),
+        };
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!(
                 "Chapter {}/{}: {} ({} chunks)",
                 i + 1,
                 total_chapters,
                 chapter.title,
-                chunks.len()
+                work.len()
             ));
         }
 
-        let mut wavs = Vec::with_capacity(chunks.len());
-        for (j, chunk_text) in chunks.iter().enumerate() {
+        let mut pieces = crate::direction::PieceList {
+            version: crate::direction::CURRENT_VERSION,
+            chapter: chapter.title.clone(),
+            pieces: Vec::new(),
+        };
+        let mut wavs = Vec::with_capacity(work.len());
+        for (j, (chunk_text, speaker_id, instruct, direction_of_segment)) in work.iter().enumerate() {
             if crate::commands::is_stop_requested() {
                 if let Some(cb) = progress.as_deref_mut() {
                     cb("STOP requested — saving recovery state and exiting.");
@@ -384,13 +470,98 @@ pub fn synthesize_book(
                 continue;
             }
 
+            // Voice and instruction for this piece: the character's own, falling
+            // back to the single voice from the caller. A preset and a clip never
+            // travel together. During a cast run the book-wide instruction is
+            // removed first, so one character never inherits another's, and only
+            // a character's own instruction is put back.
+            let mut req_voice = voice.map(|s| s.to_string());
+            let mut req_reference = reference_audio.map(|s| s.to_string());
+            let mut chunk_extra = extra.clone();
+            let mut direction_of_piece: Option<crate::direction::Direction> = None;
+            if let (Some(p), Some(id)) = (plan.as_ref(), speaker_id.as_ref()) {
+                if let Some(speaker) = p.speaker(id) {
+                    match mode {
+                        "base" => {
+                            req_voice = None;
+                            if speaker.reference_audio.is_none() && speaker.voice.is_some() {
+                                // This variant speaks a clip only: a preset voice in
+                                // the cast cannot be honoured.
+                                if !warned_speakers.iter().any(|s| s == id) {
+                                    warned_speakers.push(id.clone());
+                                    if let Some(cb) = progress.as_deref_mut() {
+                                        cb(&format!(
+                                            "WARN: '{id}' has no clip and this variant takes no preset voices: the session reference is used"
+                                        ));
+                                    }
+                                }
+                            }
+                            if let Some(clip) = speaker.reference_audio.clone() {
+                                req_reference = Some(clip);
+                                // The transcript belongs to the clip: without one
+                                // the clone runs in x-vector mode, and the
+                                // session's transcript must never be attached to
+                                // a different recording.
+                                match speaker.transcript.as_ref() {
+                                    Some(text) => {
+                                        chunk_extra.insert("ref_text".into(), text.clone());
+                                    }
+                                    None => {
+                                        chunk_extra.remove("ref_text");
+                                    }
+                                }
+                            }
+                        }
+                        "customvoice" => {
+                            // A clip on this variant cannot be honoured, and silence
+                            // would look like the character speaks with its own
+                            // voice.
+                            if speaker.voice.is_none() && speaker.reference_audio.is_some() {
+                                if !warned_speakers.iter().any(|s| s == id) {
+                                    warned_speakers.push(id.clone());
+                                    if let Some(cb) = progress.as_deref_mut() {
+                                        cb(&format!(
+                                            "WARN: '{id}' points at a clip and this variant does not clone: the clip is ignored"
+                                        ));
+                                    }
+                                }
+                            }
+                            req_voice = speaker.voice.clone().or(req_voice);
+                            req_reference = None;
+                        }
+                        _ => {
+                            // Voice Design builds the voice from the description.
+                            req_voice = None;
+                            req_reference = None;
+                        }
+                    }
+                    chunk_extra.remove("instruct");
+                    if let Some(instruction) = instruct {
+                        chunk_extra.insert("instruct".into(), instruction.clone());
+                        direction_of_piece = direction_of_segment.clone();
+                    } else if mode == "voicedesign" {
+                        let book_wide = extra.get("instruct").cloned().unwrap_or_default();
+                        if !book_wide.trim().is_empty() {
+                            chunk_extra.insert("instruct".into(), book_wide);
+                            if !warned_speakers.iter().any(|s| s == id) {
+                                warned_speakers.push(id.clone());
+                                if let Some(cb) = progress.as_deref_mut() {
+                                    cb(&format!(
+                                        "WARN: '{id}' has no description of its own: the book-wide instruction is used"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let request = SynthesizeRequest {
                 text: chunk_text.clone(),
                 output_path: wav_path.to_string_lossy().to_string(),
-                reference_audio: reference_audio.map(|s| s.to_string()),
+                reference_audio: req_reference,
                 language: language.map(|s| s.to_string()),
-                voice: voice.map(|s| s.to_string()),
-                extra: extra.clone(),
+                voice: req_voice,
+                extra: chunk_extra,
             };
 
             match synthesize_chunk(plugin, &request) {
@@ -401,34 +572,51 @@ pub fn synthesize_book(
                         });
                     if let Some(reason) = suspicion {
                         failed_count += 1;
-                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, chunks.len());
+                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, work.len());
                         if let Some(cb) = progress.as_deref_mut() {
                             cb(&format!(
                                 "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
                                 j + 1,
-                                chunks.len()
+                                work.len()
                             ));
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
                         recovery_state.mark_done(&chapter.title, j);
+                        pieces.pieces.push(crate::direction::Piece {
+                            index: j,
+                            speaker: speaker_id.clone().unwrap_or_default(),
+                            direction: direction_of_piece.clone(),
+                            chars: chunk_text.chars().count(),
+                            file: wav_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string()),
+                        });
                         wavs.push(wav_path);
                         done_count += 1;
                     }
                 }
                 Err(e) => {
                     failed_count += 1;
-                    warn!("chunk {}/{} failed: {e:#}", j + 1, chunks.len());
+                    warn!("chunk {}/{} failed: {e:#}", j + 1, work.len());
                     if let Some(cb) = progress.as_deref_mut() {
                         cb(&format!(
                             "WARN: chunk {}/{} failed: {}",
                             j + 1,
-                            chunks.len(),
+                            work.len(),
                             e.to_string().lines().next().unwrap_or(&e.to_string())
                         ));
                     }
                     recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
                 }
+            }
+        }
+
+        // The piece list is written chapter by chapter: it is what lets a retry
+        // reproduce the same voice and the same instruction for this block.
+        if plan.is_some() {
+            if let Err(e) = crate::direction::save_pieces(output_dir, &pieces) {
+                warn!("cannot write the piece list for '{}': {e:#}", chapter.title);
             }
         }
 
@@ -450,6 +638,14 @@ pub fn synthesize_book(
                 ));
             }
         } else if !wavs.is_empty() {
+            // Same levelling as every other engine: a linear gain per block
+            // towards the book target, peaks kept under the ceiling, nothing
+            // else touched.
+            crate::loudness::match_chapter_blocks(
+                &wavs,
+                loudness_target,
+                &mut progress,
+            );
             let base = crate::utils::sanitize_filename(&chapter.title);
             match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
                 Ok(path) => {

@@ -2054,16 +2054,9 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
                     &chapter,
                     f.chunk_index,
                 ) {
-                    retry_voice = piece.voice;
-                    retry_reference = piece.reference_audio;
-                    match piece.steer {
-                        Some(steer) => {
-                            retry_extra.insert("steer".into(), steer);
-                        }
-                        None => {
-                            retry_extra.remove("steer");
-                        }
-                    }
+                    retry_voice = piece.voice.clone();
+                    retry_reference = piece.reference_audio.clone();
+                    piece.apply_to(&mut retry_extra);
                 }
                 let request = SynthesizeRequest {
                     text: f.text.clone(),
@@ -2597,7 +2590,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional — without it the book is read by one voice as always. Written per chapter so nothing grows to the size of the book: set writes the cast once, add writes the marks of ONE chapter and never touches the others, show reads the cast plus a coverage summary, validate checks everything at once (cast ids, installed voices or archive references, chapters, quotations with their real occurrence counts, speakers, and the direction expressed in the language of the engine the file was written for). A mark can point at a reusable voice from the archive with voice_ref instead of carrying a voice or a file path. ZONOS3-Mini takes numeric 'controls'/'accents'; Qwen3-TTS Custom Voice and Voice Design take a natural-language 'instruct' (never Base); Audio8, OuteTTS and VoxCPM2 have no direction, so a direction on them is an error. Zonos cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine. Before pinning a voice you have not heard, offer the user an audition (voice action=audition) and let them choose. WORKFLOW: read the catalogue (book action=text), research the characters, write the cast once (set), then add the marks chapter by chapter — never rewrite the whole book in one call.",
+            "description": "Who speaks, and how. Optional — without it the book is read by one voice as always. Executed by ZONOS3-Mini and by every Qwen3-TTS variant, where a Base character is its reference clip plus that clip's transcript from the voice archive; the other engines read one voice and say so when a cast is present. Written per chapter so nothing grows to the size of the book: set writes the cast once, add writes the marks of ONE chapter and never touches the others, show reads the cast plus a coverage summary, validate checks everything at once (cast ids, installed voices or archive references, chapters, quotations with their real occurrence counts, speakers, and the direction expressed in the language of the engine the file was written for). A mark can point at a reusable voice from the archive with voice_ref instead of carrying a voice or a file path. ZONOS3-Mini takes numeric 'controls'/'accents'; Qwen3-TTS Custom Voice and Voice Design take a natural-language 'instruct' (never Base); Audio8, OuteTTS and VoxCPM2 have no direction, so a direction on them is an error. Zonos cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine. Before pinning a voice you have not heard, offer the user an audition (voice action=audition) and let them choose. WORKFLOW: read the catalogue (book action=text), research the characters, write the cast once (set), then add the marks chapter by chapter — never rewrite the whole book in one call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
