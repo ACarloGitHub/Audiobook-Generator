@@ -330,6 +330,11 @@ struct JobState {
     pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gen_params: Option<GenParams>,
+    /// What the folder actually contains when the job ends: chapters merged or
+    /// not, failed blocks with their reason, and what the caller should do next.
+    /// Filled by `finish_job`; absent while the job runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<audiobook_generator_lib::job_verdict::Verdict>,
 }
 
 /// Generation parameters stored in the job file so the detached
@@ -387,14 +392,37 @@ fn update_job_progress(job_id: &str, msg: &str) {
 fn finish_job(job_id: &str, outcome: Result<String, String>) {
     if let Some(mut state) = load_job_state(job_id) {
         state.finished_at = Some(recovery::now_stamp());
-        match outcome {
-            Ok(msg) => {
-                state.status = "done".to_string();
-                state.result = Some(msg);
+        // The folder is the only truth about what was produced: read it, so the
+        // caller is not left with "done" and no audio.
+        if let Some(dir) = state.book_dir.clone() {
+            let verdict = audiobook_generator_lib::job_verdict::build(std::path::Path::new(&dir));
+            state.verdict = Some(verdict.clone());
+            match outcome {
+                Ok(mut msg) => {
+                    msg.push('\n');
+                    msg.push_str(&verdict.summary());
+                    state.result = Some(msg);
+                    state.status = if verdict.state == "incomplete" {
+                        "incomplete".to_string()
+                    } else {
+                        "done".to_string()
+                    };
+                }
+                Err(err) => {
+                    state.status = "failed".to_string();
+                    state.error = Some(err);
+                }
             }
-            Err(err) => {
-                state.status = "failed".to_string();
-                state.error = Some(err);
+        } else {
+            match outcome {
+                Ok(msg) => {
+                    state.status = "done".to_string();
+                    state.result = Some(msg);
+                }
+                Err(err) => {
+                    state.status = "failed".to_string();
+                    state.error = Some(err);
+                }
             }
         }
         save_job_state(&state);
@@ -578,9 +606,20 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
             let conditions = audiobook_generator_lib::plugin_manager::condition_defaults(engine);
             let voice_design = voice_design_block(engine, device).await;
             let complaint_map = complaint_map_block(engine, &voice_design);
+            let recommended = d.chunk_max_chars as usize;
+            let maximum = d
+                .chunk_max_chars_ceiling
+                .map(|v| v as usize)
+                .unwrap_or(recommended);
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "engine": d.engine_id,
-                "chunk_max_chars": d.chunk_max_chars,
+                "chunk_max_chars": recommended,
+                "chunk_chars": {
+                    "recommended": recommended,
+                    "maximum": maximum,
+                    "note": "Blocks near the recommended size give steadier speech; the maximum is the engine's own ceiling, so a longer block is refused by the engine. A run far below the recommendation has more seams and a less stable voice."
+                },
+                "in_force": in_force_block(engine),
                 "supported_languages": d.supported_languages,
                 "voice_cloning": d.voice_cloning,
                 "needs_reference_transcript": d.needs_reference_transcript,
@@ -590,7 +629,7 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 "conditions_note": "Pinned on every request so the engine does not re-decide prosody per block; read-only, measured on the real engine.",
                 "voice_design": voice_design,
                 "complaint_map": complaint_map,
-                "how_to_set": "configure action=set with params as an object of name -> value; voice-design doses go in params.steer as a JSON object of cursor id -> number",
+                "how_to_set": "configure action=set with params as an object of name -> value; voice-design doses go in params.steer as a JSON object of cursor id -> number. Every engine has its own parameters: they differ between engines, so switching engine drops the previous engine's values (the device is kept) instead of carrying them over. Read 'in_force' to know what is actually in effect and whether each value comes from the session or from the engine default. Read 'chunk_chars' before generating: blocks near the recommended size give steadier speech, and a run far below it is reported as a warning. Keep a short quality log as you work: a markdown file with one line per verdict the USER gave (engine, voice, parameters, the complaint or praise in their words, a rating from 1 to 5). Never write a judgement the user did not make, and never let the file grow beyond what the user's feedback put there.",
             }))?)
         }
         "set" => {
@@ -604,6 +643,18 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 if s.engine.as_deref() != Some(e) {
                     s.voice = None;
                     notes.push("voice reset (engine changed)".to_string());
+                    // Parameters are the engine's, not the session's: they differ
+                    // between engines (Qwen's top-p is not Zonos's), and carrying
+                    // them over silently changed the sound of a run. Only the
+                    // device survives, because it means the same thing everywhere.
+                    let mut dropped = clear_engine_params(&mut s.params);
+                    if !dropped.is_empty() {
+                        dropped.sort();
+                        notes.push(format!(
+                            "parameters reset (they belong to the previous engine): {}",
+                            dropped.join(", ")
+                        ));
+                    }
                 }
                 s.engine = Some(e.to_string());
             }
@@ -630,6 +681,27 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                     .context("missing 'engine': set it before sending parameters")?;
                 validate_parameter_payload(&engine_for_validation, obj)?;
                 merge_params(&mut s.params, obj);
+            }
+            // A session written by an older build (or by another engine) can
+            // still hold a name this engine does not take: drop it and say so,
+            // rather than send a value the engine ignores.
+            if let Some(engine) = s.engine.clone() {
+                let accepted = accepted_parameters(&engine);
+                let mut refused: Vec<String> = s
+                    .params
+                    .keys()
+                    .filter(|k| !accepted.iter().any(|a| a == *k))
+                    .cloned()
+                    .collect();
+                if !refused.is_empty() {
+                    s.params
+                        .retain(|k, _| accepted.iter().any(|a| a == k));
+                    refused.sort();
+                    notes.push(format!(
+                        "parameters removed (not accepted by '{engine}'): {}",
+                        refused.join(", ")
+                    ));
+                }
             }
             if let Some(engine) = s.engine.clone() {
                 let d = defaults_for(&engine);
@@ -1880,11 +1952,29 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let defaults = defaults_for(&engine);
-            let max_chars = args
+            let recommended_chars = defaults.chunk_max_chars as usize;
+            let maximum_chars = defaults
+                .chunk_max_chars_ceiling
+                .map(|v| v as usize)
+                .unwrap_or(recommended_chars);
+            let mut max_chars = args
                 .get("max_chars")
                 .and_then(|v| v.as_u64())
                 .map(|n| n as usize)
-                .unwrap_or(defaults.chunk_max_chars as usize);
+                .unwrap_or(recommended_chars);
+            // The block size is not a free taste: it changes how steady the voice
+            // is. Say it here, where the caller can still change its mind.
+            let mut budget_notes: Vec<String> = Vec::new();
+            if max_chars > maximum_chars {
+                budget_notes.push(format!(
+                    "WARNING: max_chars {max_chars} is above this engine's maximum of {maximum_chars}; using {maximum_chars}"
+                ));
+                max_chars = maximum_chars;
+            } else if (max_chars as f64) < recommended_chars as f64 * 0.8 {
+                budget_notes.push(format!(
+                    "WARNING: max_chars {max_chars} is far below the recommended {recommended_chars} characters for '{engine}': smaller blocks mean more seams and a less steady voice"
+                ));
+            }
             let max_words = args
                 .get("max_words")
                 .and_then(|v| v.as_u64())
@@ -1913,6 +2003,26 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 .and_then(|v| v.as_str())
                 .map(String::from)
                 .or(s.reference_audio.clone());
+
+            // The clip is the material the clone is built from, so a clip outside
+            // the window the engine documents is worth saying before the run, not
+            // in the middle of it.
+            if let Some(clip) = reference.as_deref() {
+                if let Some((min, max)) =
+                    audiobook_generator_lib::plugin_manager::reference_clip_seconds(&engine)
+                {
+                    if let Some(info) = audiobook_generator_lib::audio_check::reference_info(
+                        std::path::Path::new(clip),
+                    ) {
+                        if info.duration_seconds < min || info.duration_seconds > max {
+                            budget_notes.push(format!(
+                                "WARNING: the reference clip is {:.1}s, but '{engine}' is designed for {min:.0}-{max:.0}s clips: the clone imitates the clip's pauses and delivery, and the voice drifts between blocks",
+                                info.duration_seconds
+                            ));
+                        }
+                    }
+                }
+            }
 
             // P7: refuse to start if another generate/recover job is
             // already running with a live PID — two workers on the same
@@ -1952,6 +2062,7 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 engine: Some(engine.clone()),
                 pid: None,
                 gen_params: Some(gen_params),
+                verdict: None,
             };
             save_job_state(&job);
 
@@ -1981,6 +2092,9 @@ async fn tool_generate(args: &serde_json::Value) -> Result<String> {
                 output_dir_resp.display()
             );
             if let Some(note) = job_language_note {
+                message.push_str(&format!("\n{note}"));
+            }
+            for note in &budget_notes {
                 message.push_str(&format!("\n{note}"));
             }
             Ok(message)
@@ -2087,8 +2201,9 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
             }
         }
         let _ = plugin.unload(&handle).await;
+        // The verdict is appended once, by `finish_job`, from the same folder.
         Ok(format!(
-            "retry done: {ok} chunk(s) recovered, {failed_again} still failing. When a chapter has no failures left, merge it with recover action=merge."
+            "retry done: {ok} chunk(s) recovered, {failed_again} still failing."
         ))
     }
     .await;
@@ -2173,6 +2288,7 @@ async fn tool_recover(args: &serde_json::Value) -> Result<String> {
                 engine: state.meta.engine_id.clone(),
                 pid: None,
                 gen_params: None,
+                verdict: None,
             };
             save_job_state(&job);
 
@@ -2207,7 +2323,12 @@ async fn tool_recover(args: &serde_json::Value) -> Result<String> {
             } else {
                 state.save(&book_dir)?;
             }
-            Ok(format!("merged {} chunk(s) into {}", wavs.len(), mp3.display()))
+            Ok(format!(
+                "merged {} chunk(s) into {}\n{}",
+                wavs.len(),
+                mp3.display(),
+                audiobook_generator_lib::job_verdict::build(&book_dir).summary()
+            ))
         }
         "status" => {
             let job_id = args
@@ -2320,6 +2441,40 @@ fn language_note(engine: &str, language: Option<&str>) -> Option<String> {
 /// would believe it changed something. Ranges are enforced only where the
 /// registry declares both ends; the voice-design doses are range-checked by the
 /// engine plugin, which is the only place that knows the loaded bundle.
+/// Names that mean the same thing for every engine, so they survive a switch.
+const CROSS_ENGINE_PARAMS: [&str; 1] = ["device"];
+
+/// Drop the values that belong to the engine just left, and report them.
+///
+/// Parameters are not the session's, they are the engine's: Qwen's top-p is not
+/// Zonos's, and a value carried across a switch changed the sound of a run with
+/// nobody asking for it. Only the names that mean the same thing everywhere are
+/// kept.
+fn clear_engine_params(params: &mut std::collections::HashMap<String, String>) -> Vec<String> {
+    let mut dropped: Vec<String> = params
+        .keys()
+        .filter(|key| !CROSS_ENGINE_PARAMS.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    params.retain(|key, _| CROSS_ENGINE_PARAMS.contains(&key.as_str()));
+    dropped.sort();
+    dropped
+}
+
+fn accepted_parameters(engine: &str) -> Vec<String> {
+    let defaults = defaults_for(engine);
+    let mut accepted: Vec<String> = defaults.generation.keys().cloned().collect();
+    let mut startup: Vec<String> = startup_params(engine).keys().cloned().collect();
+    accepted.append(&mut startup);
+    accepted.extend(engine_specific_keys(engine).iter().map(|k| k.to_string()));
+    // The device is not the engine's: it means the same thing everywhere, which
+    // is why it is the one value that survives a switch.
+    accepted.extend(CROSS_ENGINE_PARAMS.iter().map(|k| k.to_string()));
+    accepted.sort();
+    accepted.dedup();
+    accepted
+}
+
 fn validate_parameter_payload(
     engine: &str,
     params: &serde_json::Map<String, serde_json::Value>,
@@ -2328,12 +2483,7 @@ fn validate_parameter_payload(
         return Ok(());
     }
     let defaults = defaults_for(engine);
-    let mut accepted: Vec<String> = defaults.generation.keys().cloned().collect();
-    let mut startup: Vec<String> = startup_params(engine).keys().cloned().collect();
-    accepted.append(&mut startup);
-    accepted.extend(engine_specific_keys(engine).iter().map(|k| k.to_string()));
-    accepted.sort();
-    accepted.dedup();
+    let accepted = accepted_parameters(engine);
 
     for (name, value) in params {
         if !accepted.iter().any(|a| a == name) {
@@ -2396,6 +2546,40 @@ fn validate_parameter_payload(
         }
     }
     Ok(())
+}
+
+/// What is actually in force for an engine right now: the session values on top
+/// of the engine defaults, each with where it came from.
+///
+/// Without this an agent cannot tell "the engine default" from "what a previous
+/// run left in the session", and the two can differ a lot.
+fn in_force_block(engine: &str) -> serde_json::Value {
+    let session = session_load();
+    let defaults = defaults_for(engine);
+    let accepted = accepted_parameters(engine);
+    let mut rows = serde_json::Map::new();
+    for (name, spec) in &defaults.generation {
+        let value = spec
+            .get("default")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        rows.insert(
+            name.clone(),
+            serde_json::json!({ "value": value, "source": "engine default" }),
+        );
+    }
+    for (name, value) in &session.params {
+        let source = if accepted.iter().any(|a| a == name) {
+            "session"
+        } else {
+            "session, not accepted by this engine"
+        };
+        rows.insert(
+            name.clone(),
+            serde_json::json!({ "value": value, "source": source }),
+        );
+    }
+    serde_json::Value::Object(rows)
 }
 
 /// The "complaint -> knob" map returned by `configure action=get_parameters`.
@@ -2607,7 +2791,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "voice",
-            "description": "The reusable voice archive, plus the audition round. A voice is chosen once, described, and reused across books instead of being re-pointed by file path. Actions: add (name, engine, and either voice or reference_audio, plus description and tags — the description is where a human judgement belongs, e.g. \"anziano, lento, accento non marcato\"), list, show, remove, audition. AUDITION is how casting is decided with the user: offer it before choosing a voice on a hunch, one step at a time. The round speaks the SAME short passage (100-600 characters) with 2-4 candidates in one engine start and reports, per candidate, duration, characters per second, mean speech level and median pitch, plus the file to play — the measures narrow the choice, but they cannot hear an accent or a timbre, so the ear decides. This tool never records a verdict: after the user has listened, write their judgement with add and description. Only the engines' own preset voices and the archive are accepted, and a refusal names what is available.",
+            "description": "The reusable voice archive, plus the audition round. A cloned voice needs the TEXT of its recording (the transcript): with it the clone imitates the delivery, without it only the timbre. Ask the user for the recording together with its text; if a .txt file with the same name sits next to the audio it is taken automatically, and if there is none the import says what is lost. A valid way to get a reference pair without asking the user for a recording is to have a voice of the app that needs no reference read a few lines: the generated audio plus the exact text it spoke become the clip and its transcript for any cloning engine. If neither is possible, ask the user instead of settling for less. A voice is chosen once, described, and reused across books instead of being re-pointed by file path. Actions: add (name, engine, and either voice or reference_audio, plus description and tags — the description is where a human judgement belongs, e.g. \"anziano, lento, accento non marcato\"), list, show, remove, audition. AUDITION is how casting is decided with the user: offer it before choosing a voice on a hunch, one step at a time. The round speaks the SAME short passage (100-600 characters) with 2-4 candidates in one engine start and reports, per candidate, duration, characters per second, mean speech level and median pitch, plus the file to play — the measures narrow the choice, but they cannot hear an accent or a timbre, so the ear decides. This tool never records a verdict: after the user has listened, write their judgement with add and description. Only the engines' own preset voices and the archive are accepted, and a refusal names what is available.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2669,7 +2853,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "generate",
-            "description": "Generate the audiobook with the configured session. Requires a loaded book and a configured engine. Action 'start' launches the generation in the background and returns immediately with a job_id; poll with action 'status' to track progress, completion, or errors.",
+            "description": "Generate the audiobook with the configured session. Requires a loaded book and a configured engine. Action 'start' launches the generation in the background and returns immediately with a job_id; poll with action 'status' to track progress, completion, or errors. THE FINAL STATE TELLS THE TRUTH: status is 'done' only when every chapter produced its audio file, 'incomplete' when some did not, 'failed' when the job itself broke, 'dead' when the worker disappeared. A finished job carries a 'verdict' with one row per chapter (merged or not, and why), every failed block with its reason, and the advice text. Failed blocks are NORMAL: nothing is retried behind your back. Read the verdict, tell the user which chapters are missing and why, ask whether to retry them, then call recover action=retry and, once the blocks succeed, recover action=merge for each chapter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2796,6 +2980,20 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
 
     let out_msg = PathBuf::from(&params.output_dir);
 
+    let budget = defaults_for(&params.engine);
+    update_job_progress(
+        &job_id,
+        &format!(
+            "Block budget: {} characters per block (engine '{engine}': recommended {rec}, maximum {max})",
+            params.max_chars,
+            engine = params.engine,
+            rec = budget.chunk_max_chars,
+            max = budget
+                .chunk_max_chars_ceiling
+                .unwrap_or(budget.chunk_max_chars)
+        ),
+    );
+
     let n: usize = if params.engine.starts_with("Qwen3-TTS") {
         let paths = QwenPaths::from_app_data(&config::paths::storage_dir());
         let engine_c = params.engine.clone();
@@ -2878,18 +3076,9 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
         bail!("engine '{}' does not support book generation", params.engine);
     };
 
+    // The verdict is appended once, by `finish_job`, from the same folder: doing
+    // it here too printed it twice.
     let mut msg = format!("Done: {n} chunks synthesized into {}", out_msg.display());
-    if let Ok(rec_state) = recovery::RecoveryState::load(&out_msg) {
-        if !rec_state.failed.is_empty() {
-            let mut ch: Vec<String> = rec_state.failed.keys().cloned().collect();
-            ch.sort();
-            msg.push_str(&format!(
-                "\nWARNING: failed chunks in chapters: {}. Use recover action=retry with book_dir '{}' to fix them, then action=merge.",
-                ch.join(", "),
-                out_msg.display()
-            ));
-        }
-    }
     if params.delete_chunks {
         msg.push_str(&cleanup_cli(&out_msg));
     }
@@ -3019,6 +3208,47 @@ mod tests {
 
     fn as_map(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn changing_engine_drops_the_previous_engines_parameters() {
+        // The session that was on disk when this defect was found: Zonos values
+        // plus an instruction, while the engine had just been switched to Qwen.
+        let mut params: std::collections::HashMap<String, String> = [
+            ("top_p", "0.95"),
+            ("temperature", "0.75"),
+            ("fmax", "20000"),
+            ("steer", "{}"),
+            ("device", "gpu"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let dropped = clear_engine_params(&mut params);
+        // The device means the same thing for every engine and survives; the rest
+        // belongs to the engine that was left.
+        assert_eq!(params.len(), 1, "{params:?}");
+        assert_eq!(params.get("device").map(String::as_str), Some("gpu"));
+        assert_eq!(dropped.len(), 4, "{dropped:?}");
+        assert!(dropped.contains(&"top_p".to_string()));
+        assert!(dropped.contains(&"fmax".to_string()));
+    }
+
+    #[test]
+    fn a_parameter_of_another_engine_is_not_accepted_by_qwen() {
+        let accepted = accepted_parameters("Qwen3-TTS-12Hz-0.6B-Base");
+        assert!(accepted.iter().any(|a| a == "top_p"), "{accepted:?}");
+        assert!(
+            !accepted.iter().any(|a| a == "fmax" || a == "steer" || a == "topk"),
+            "Zonos-only names must not be accepted by Qwen: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn the_recommended_block_size_and_the_ceiling_are_both_reported() {
+        let qwen = defaults_for("Qwen3-TTS-12Hz-0.6B-Base");
+        assert_eq!(qwen.chunk_max_chars, 800, "the recommended size");
+        assert_eq!(qwen.chunk_max_chars_ceiling, Some(1000), "the engine ceiling");
     }
 
     #[test]
