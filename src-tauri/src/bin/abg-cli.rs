@@ -12,7 +12,8 @@
 //!    and other MCP clients:
 //!      abg-cli --mcp
 //!
-//! Tools: get_status, configure, synthesize, book, generate, recover.
+//! Tools: get_status, configure, cast, voice, synthesize, book, generate,
+//! recover.
 //! The heavy lifting (engines, chunking, merging, GPU guard, recovery)
 //! is shared with the desktop app through the library crate.
 
@@ -20,6 +21,7 @@ use anyhow::{bail, Context, Result};
 use audiobook_generator_lib::base_plugin::{BaseTTSPlugin, SynthesizeRequest};
 use audiobook_generator_lib::direction;
 use audiobook_generator_lib::voice_archive;
+use audiobook_generator_lib::voice_audition;
 use audiobook_generator_lib::plugin_manager::{
     defaults_for, startup_params, Audio8Paths, PluginManager, QwenPaths, VoxCpm2Paths, ZonosPaths,
 };
@@ -779,10 +781,11 @@ async fn tool_synthesize(args: &serde_json::Value) -> Result<String> {
 /// The reusable voice archive: a voice chosen once, described, reused across
 /// books. Lives in the app data folder (`Reference_Voices/`), next to the clips
 /// it owns. Purely additive: nothing in the generation path depends on it yet.
-fn tool_voice(args: &serde_json::Value) -> Result<String> {
+async fn tool_voice(args: &serde_json::Value) -> Result<String> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
     let dir = audiobook_generator_lib::config::paths::reference_voices_dir();
     match action {
+        "audition" => run_audition(args).await,
         "add" => {
             let name = args
                 .get("name")
@@ -895,6 +898,306 @@ fn tool_voice(args: &serde_json::Value) -> Result<String> {
         }
         other => bail!("unknown voice action '{other}'"),
     }
+}
+
+/// Shortest and longest passage an audition round accepts. Below the shorter one
+/// the duration is too irregular to compare candidates; above the longer one the
+/// round costs minutes and video memory for no extra information.
+const AUDITION_MIN_CHARS: usize = 100;
+const AUDITION_MAX_CHARS: usize = 600;
+/// Below two candidates there is nothing to compare, above four it becomes a
+/// chore for the person who has to listen (decision recorded in the wiki page
+/// `concepts/voice-casting-and-stability`).
+const AUDITION_MIN_CANDIDATES: usize = 2;
+const AUDITION_MAX_CANDIDATES: usize = 4;
+
+/// One candidate of an audition round: a voice the engine already has, or a
+/// voice from the archive (a preset id stored there, or a reference clip).
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    /// What the agent called it: the preset id, the archive id, or the file name.
+    label: String,
+    voice: Option<String>,
+    reference_audio: Option<String>,
+    transcript: Option<String>,
+}
+
+/// File name of one sample: numbered, so the order the agent proposed survives,
+/// and carrying the label, so a folder full of samples is readable by hand.
+fn sample_file_name(index: usize, label: &str) -> String {
+    format!("{:02}-{}.wav", index + 1, utils::sanitize_filename(label))
+}
+
+/// Read the candidates of an audition round: 2-4 of them, each either a preset
+/// voice id as a bare string, or an object with `voice`, `voice_ref` (archive id)
+/// or `reference_audio`. Every name is checked against what actually exists, and
+/// a rejection names the accepted ids: an agent that cannot listen must not be
+/// left guessing why a voice was refused.
+fn audition_candidates(
+    value: &serde_json::Value,
+    installed: &[String],
+    archive: &voice_archive::Archive,
+    archive_dir: &Path,
+) -> Result<Vec<Candidate>> {
+    let list = value
+        .as_array()
+        .context("'candidates' must be an array of 2-4 voices")?;
+    if list.len() < AUDITION_MIN_CANDIDATES || list.len() > AUDITION_MAX_CANDIDATES {
+        bail!(
+            "give {} to {} candidates, not {}: the point is to compare a few voices, not to fill a page",
+            AUDITION_MIN_CANDIDATES,
+            AUDITION_MAX_CANDIDATES,
+            list.len()
+        );
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let candidate = match item {
+            serde_json::Value::String(voice) => {
+                check_preset_voice(voice, installed)?;
+                Candidate {
+                    label: voice.clone(),
+                    voice: Some(voice.clone()),
+                    reference_audio: None,
+                    transcript: None,
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let voice = map.get("voice").and_then(|v| v.as_str());
+                let voice_ref = map.get("voice_ref").and_then(|v| v.as_str());
+                let reference = map.get("reference_audio").and_then(|v| v.as_str());
+                match (voice, voice_ref, reference) {
+                    (Some(voice), None, None) => {
+                        check_preset_voice(voice, installed)?;
+                        Candidate {
+                            label: voice.to_string(),
+                            voice: Some(voice.to_string()),
+                            reference_audio: None,
+                            transcript: None,
+                        }
+                    }
+                    (None, Some(id), None) => {
+                        let entry = voice_archive::find(archive, id).with_context(|| {
+                            let ids: Vec<&str> = archive.voices.iter().map(|v| v.id.as_str()).collect();
+                            format!(
+                                "candidate '{id}' is not in the voice archive; archive voices: {}",
+                                if ids.is_empty() { "(none)".to_string() } else { ids.join(", ") }
+                            )
+                        })?;
+                        let reference = entry
+                            .reference_audio
+                            .as_ref()
+                            .map(|relative| archive_dir.join(relative).to_string_lossy().to_string());
+                        if entry.voice.is_none() && reference.is_none() {
+                            bail!(
+                                "archive voice '{id}' carries neither a preset voice nor a reference clip"
+                            );
+                        }
+                        Candidate {
+                            label: id.to_string(),
+                            voice: entry.voice.clone(),
+                            reference_audio: reference,
+                            transcript: entry.transcript.clone(),
+                        }
+                    }
+                    (None, None, Some(reference)) => {
+                        let path = PathBuf::from(reference);
+                        if !path.is_file() {
+                            bail!("candidate '{reference}': no such file");
+                        }
+                        Candidate {
+                            label: path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "reference".to_string()),
+                            voice: None,
+                            reference_audio: Some(reference.to_string()),
+                            transcript: map
+                                .get("transcript")
+                                .and_then(|v| v.as_str())
+                                .map(String::from),
+                        }
+                    }
+                    _ => bail!(
+                        "each candidate needs exactly one of 'voice' (a preset of the engine), 'voice_ref' (an id from the voice archive) or 'reference_audio' (a WAV file)"
+                    ),
+                }
+            }
+            other => bail!("a candidate must be a voice id or an object, not {other}"),
+        };
+        out.push(candidate);
+    }
+    Ok(out)
+}
+
+fn check_preset_voice(voice: &str, installed: &[String]) -> Result<()> {
+    if installed.is_empty() {
+        bail!(
+            "this engine has no preset voices; give the candidates as archive voices (voice_ref) or reference clips (reference_audio)"
+        );
+    }
+    if !installed.iter().any(|v| v == voice) {
+        bail!(
+            "'{voice}' is not a voice of this engine; available: {}",
+            installed.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// `voice action=audition`: the same short passage spoken by two to four
+/// candidates, in ONE engine start, with the measures an agent can compare.
+///
+/// The command deliberately records no verdict: the numbers narrow the choice
+/// down, the ear decides, and the judgement is written into the archive by the
+/// agent with `voice action=add` once the user has said which one they liked.
+///
+async fn run_audition(args: &serde_json::Value) -> Result<String> {
+    let s = session_load();
+    let engine = args
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .or(s.engine.clone())
+        .context("missing 'engine' (none configured in the session)")?;
+    let language = args
+        .get("language")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .or(s.language.clone());
+
+    let text = match (
+        args.get("text").and_then(|v| v.as_str()),
+        args.get("text_file").and_then(|v| v.as_str()),
+    ) {
+        (Some(t), _) => t.to_string(),
+        (None, Some(f)) => std::fs::read_to_string(f)
+            .with_context(|| format!("reading text file {f}"))?,
+        (None, None) => bail!("either 'text' or 'text_file' is required: the passage to audition"),
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        bail!("the passage to audition is empty");
+    }
+    let chars = text.chars().count();
+    if chars < AUDITION_MIN_CHARS || chars > AUDITION_MAX_CHARS {
+        bail!(
+            "the passage is {chars} characters: give a short passage of {} to {} characters, the same one for every candidate",
+            AUDITION_MIN_CHARS,
+            AUDITION_MAX_CHARS
+        );
+    }
+    // One request per candidate, never chunked: a chunked sample would show the
+    // engine's seams instead of its voice.
+    let engine_limit = defaults_for(&engine).chunk_max_chars as usize;
+    if chars > engine_limit {
+        bail!(
+            "this engine synthesizes at most {engine_limit} characters in one request; shorten the passage"
+        );
+    }
+
+    let installed: Vec<String> = defaults_for(&engine).voices.into_iter().map(|v| v.id).collect();
+    let archive_dir = audiobook_generator_lib::config::paths::reference_voices_dir();
+    let archive = voice_archive::load(&archive_dir)?;
+    let candidates = audition_candidates(&args["candidates"], &installed, &archive, &archive_dir)
+        .context("'candidates' is missing or unusable")?;
+
+    // Samples are a listening folder, not book data: same shape everywhere
+    // (`<base>/cast/auditions/<stamp>/`), where the base is the book folder when
+    // there is one, the session output folder, or the default output folder.
+    let base = args
+        .get("dir")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .or_else(|| s.output_dir.as_ref().map(PathBuf::from))
+        .unwrap_or_else(config::paths::output_base_dir);
+    let folder = base
+        .join("cast")
+        .join("auditions")
+        .join(recovery::now_stamp());
+    std::fs::create_dir_all(&folder)
+        .with_context(|| format!("cannot create {}", folder.display()))?;
+
+    // GPU-only rule and one job at a time: same guards as synthesis.
+    gpu_guard::ensure_gpu()?;
+    ensure_no_concurrent_job()?;
+    let plugin = create_plugin(&engine).ok_or_else(|| {
+        anyhow::anyhow!("engine '{engine}' is not installed or its model files are missing")
+    })?;
+    let mut extra = s.params.clone();
+    if let Some(obj) = args.get("params").and_then(|v| v.as_object()) {
+        validate_parameter_payload(&engine, obj)?;
+        merge_params(&mut extra, obj);
+    }
+
+    let handle = plugin.load_model(&engine).await?;
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let file = folder.join(sample_file_name(index, &candidate.label));
+        let mut candidate_extra = extra.clone();
+        let transcript = candidate
+            .transcript
+            .as_deref()
+            .or(s.reference_transcript.as_deref());
+        inject_transcript(&engine, transcript, &mut candidate_extra);
+        let reference = candidate
+            .reference_audio
+            .clone()
+            .or_else(|| s.reference_audio.clone());
+        let request = SynthesizeRequest {
+            text: text.clone(),
+            output_path: file.to_string_lossy().to_string(),
+            reference_audio: reference,
+            language: language.clone(),
+            voice: candidate.voice.clone(),
+            extra: candidate_extra,
+        };
+        match plugin.synthesize(&handle, &request).await {
+            Ok(()) => match voice_audition::measure_file(&file, chars) {
+                Ok(sample) => {
+                    if sample.chars_per_second < audiobook_generator_lib::audio_check::MIN_CHARS_PER_SECOND
+                        || sample.chars_per_second > audiobook_generator_lib::audio_check::MAX_CHARS_PER_SECOND
+                    {
+                        warnings.push(format!(
+                            "candidate '{}' came out at {:.1} characters per second, outside the plausible range: the engine may have dropped or looped text, so listen to it before trusting it",
+                            candidate.label, sample.chars_per_second
+                        ));
+                    }
+                    rows.push(serde_json::json!({
+                        "candidate": candidate.label,
+                        "voice": candidate.voice,
+                        "reference_audio": candidate.reference_audio,
+                        "file": file.to_string_lossy().to_string(),
+                        "seconds": (sample.seconds * 10.0).round() / 10.0,
+                        "chars_per_second": (sample.chars_per_second * 10.0).round() / 10.0,
+                        "level_dbfs": sample.level_dbfs.map(|v| (v * 10.0).round() / 10.0),
+                        "median_f0_hz": sample.median_f0_hz.map(|v| v.round()),
+                        "voiced_frames": sample.voiced_frames,
+                    }));
+                }
+                Err(e) => errors.push(format!(
+                    "candidate '{}': the sample was written but cannot be measured: {e:#}",
+                    candidate.label
+                )),
+            },
+            Err(e) => errors.push(format!("candidate '{}': {e:#}", candidate.label)),
+        }
+    }
+    let _ = plugin.unload(&handle).await;
+
+    Ok(serde_json::to_string_pretty(&serde_json::json!({
+        "ok": errors.is_empty(),
+        "engine": engine,
+        "language": language,
+        "folder": folder.to_string_lossy().to_string(),
+        "passage": { "characters": chars },
+        "candidates": rows,
+        "errors": errors,
+        "warnings": warnings,
+        "next_step": "Play these files for the user and let them choose: the measures narrow the choice, the ear decides. Record the verdict with voice action=add (name, engine, voice or reference_audio, and description = what the user said about the voice); this command never writes a verdict into the archive.",
+    }))?)
 }
 
 /// Everything the marks validator needs, taken from the current session: the
@@ -1926,7 +2229,7 @@ async fn dispatch_tool(pm: &PluginManager, name: &str, args: &serde_json::Value)
         "synthesize" => tool_synthesize(args).await,
         "book" => tool_book(args),
         "cast" => tool_cast(args),
-        "voice" => tool_voice(args),
+        "voice" => tool_voice(args).await,
         "generate" => tool_generate(args).await,
         "recover" => tool_recover(args).await,
         other => bail!("unknown tool '{other}'"),
@@ -1948,7 +2251,8 @@ fn print_usage() {
          \x20 abg-cli call <tool> '<json-args>'\n\
          \x20 abg-cli --mcp\n\
          \n\
-         Tools: get_status, configure, synthesize, book, generate, recover.\n\
+         Tools: get_status, configure, cast, voice, synthesize, book, generate,
+         recover.\n\
          Engine ids: run `abg-cli status` to list them."
     );
 }
@@ -2191,7 +2495,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional — without it the book is read by one voice as always. Written per chapter so nothing grows to the size of the book: set writes the cast once, add writes the marks of ONE chapter and never touches the others, show reads the cast plus a coverage summary, validate checks everything at once (cast ids, installed voices or archive references, chapters, quotations with their real occurrence counts, speakers, and the direction expressed in the language of the engine the file was written for). A mark can point at a reusable voice from the archive with voice_ref instead of carrying a voice or a file path. ZONOS3-Mini takes numeric 'controls'/'accents'; Qwen3-TTS Custom Voice and Voice Design take a natural-language 'instruct' (never Base); Audio8, OuteTTS and VoxCPM2 have no direction, so a direction on them is an error. Zonos cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine. WORKFLOW: read the catalogue (book action=text), research the characters, write the cast once (set), then add the marks chapter by chapter — never rewrite the whole book in one call.",
+            "description": "Who speaks, and how. Optional — without it the book is read by one voice as always. Written per chapter so nothing grows to the size of the book: set writes the cast once, add writes the marks of ONE chapter and never touches the others, show reads the cast plus a coverage summary, validate checks everything at once (cast ids, installed voices or archive references, chapters, quotations with their real occurrence counts, speakers, and the direction expressed in the language of the engine the file was written for). A mark can point at a reusable voice from the archive with voice_ref instead of carrying a voice or a file path. ZONOS3-Mini takes numeric 'controls'/'accents'; Qwen3-TTS Custom Voice and Voice Design take a natural-language 'instruct' (never Base); Audio8, OuteTTS and VoxCPM2 have no direction, so a direction on them is an error. Zonos cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine. Before pinning a voice you have not heard, offer the user an audition (voice action=audition) and let them choose. WORKFLOW: read the catalogue (book action=text), research the characters, write the cast once (set), then add the marks chapter by chapter — never rewrite the whole book in one call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2202,6 +2506,32 @@ fn mcp_tools() -> serde_json::Value {
                     "path": { "type": "string", "description": "set: a legacy single document to migrate into cast/ + marks/" },
                     "chapter": { "type": "string", "description": "add, show: the exact chapter title" },
                     "marks": { "type": "array", "description": "add: the marks of this chapter; each has quote, occurrence (1 = first), speaker and an optional direction" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "voice",
+            "description": "The reusable voice archive, plus the audition round. A voice is chosen once, described, and reused across books instead of being re-pointed by file path. Actions: add (name, engine, and either voice or reference_audio, plus description and tags — the description is where a human judgement belongs, e.g. \"anziano, lento, accento non marcato\"), list, show, remove, audition. AUDITION is how casting is decided with the user: offer it before choosing a voice on a hunch, one step at a time. The round speaks the SAME short passage (100-600 characters) with 2-4 candidates in one engine start and reports, per candidate, duration, characters per second, mean speech level and median pitch, plus the file to play — the measures narrow the choice, but they cannot hear an accent or a timbre, so the ear decides. This tool never records a verdict: after the user has listened, write their judgement with add and description. Only the engines' own preset voices and the archive are accepted, and a refusal names what is available.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "list", "show", "remove", "audition"] },
+                    "id": { "type": "string", "description": "show, remove: the archive id" },
+                    "name": { "type": "string", "description": "add: display name" },
+                    "description": { "type": "string", "description": "add: what the voice suits, in words (the casting verdict goes here)" },
+                    "engine": { "type": "string", "description": "add, audition: engine id (audition falls back to the configured session)" },
+                    "language": { "type": "string", "description": "add, audition: language of the voice or of the passage" },
+                    "voice": { "type": "string", "description": "add: preset voice id of that engine" },
+                    "reference_audio": { "type": "string", "description": "add: path to the reference WAV to copy into the archive" },
+                    "transcript": { "type": "string", "description": "add: transcript TEXT of the reference audio" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "add: short labels for list/filter" },
+                    "replace": { "type": "boolean", "description": "add: overwrite an existing entry with the same id" },
+                    "text": { "type": "string", "description": "audition: the passage every candidate reads (100-600 characters)" },
+                    "text_file": { "type": "string", "description": "audition: a UTF-8 file holding the passage" },
+                    "candidates": { "type": "array", "description": "audition: 2-4 candidates; each is a preset voice id, or an object with voice, voice_ref (archive id) or reference_audio" },
+                    "dir": { "type": "string", "description": "audition: book folder that receives cast/auditions/ (defaults to the session output folder)" },
+                    "params": { "type": "object", "description": "audition: engine parameters applied to every candidate, validated like configure set" }
                 },
                 "required": ["action"]
             }
@@ -2746,5 +3076,104 @@ mod tests {
             &as_map(json!({ "steer": { "identity.gender": 2 } }))
         )
         .is_ok());
+    }
+
+    #[test]
+    fn the_voice_tool_is_visible_to_agents() {
+        // It answers on `abg-cli call voice`, but an MCP client can only use what
+        // `tools/list` shows: without this entry the archive and the audition
+        // round are unreachable from LM Studio and the like.
+        let tools = mcp_tools();
+        let voice = tools
+            .as_array()
+            .expect("tool list")
+            .iter()
+            .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("voice"))
+            .expect("the voice tool must be listed");
+        let actions: Vec<&str> = voice["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action enum")
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
+        for action in ["add", "list", "show", "remove", "audition"] {
+            assert!(actions.contains(&action), "missing action {action}: {actions:?}");
+        }
+        let description = voice["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains("ear decides") && description.contains("never records a verdict"),
+            "the description must carry the casting rule: {description}"
+        );
+    }
+
+    fn archive_with_one_voice() -> voice_archive::Archive {
+        let mut archive = voice_archive::Archive::default();
+        archive.voices.push(voice_archive::VoiceEntry {
+            id: "nonno-solenne".to_string(),
+            name: "Nonno solenne".to_string(),
+            description: Some("anziano, lento".to_string()),
+            engine_id: Some("ZONOS3-Mini".to_string()),
+            language: Some("Italian".to_string()),
+            voice: Some("Lorenzo_it_M_1".to_string()),
+            reference_audio: None,
+            transcript: None,
+            tags: Vec::new(),
+            created_at: None,
+            used_in: Vec::new(),
+        });
+        archive
+    }
+
+    #[test]
+    fn an_audition_needs_two_to_four_candidates() {
+        let installed = vec!["Ginevra_it_F_1".to_string(), "Lorenzo_it_M_1".to_string()];
+        let archive = archive_with_one_voice();
+        let dir = PathBuf::from(".");
+
+        let one = json!(["Ginevra_it_F_1"]);
+        let err = audition_candidates(&one, &installed, &archive, &dir)
+            .expect_err("one candidate is not a comparison");
+        assert!(format!("{err}").contains("2 to 4"), "{err}");
+
+        let five = json!([
+            "Ginevra_it_F_1",
+            "Lorenzo_it_M_1",
+            "Ginevra_it_F_1",
+            "Lorenzo_it_M_1",
+            "Ginevra_it_F_1"
+        ]);
+        let err = audition_candidates(&five, &installed, &archive, &dir)
+            .expect_err("five candidates are a chore, not a comparison");
+        assert!(format!("{err}").contains("2 to 4"), "{err}");
+
+        let ok = json!(["Ginevra_it_F_1", { "voice_ref": "nonno-solenne" }]);
+        let parsed = audition_candidates(&ok, &installed, &archive, &dir).expect("two valid candidates");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].label, "Ginevra_it_F_1");
+        // The archive id is resolved to the preset voice it stands for.
+        assert_eq!(parsed[1].label, "nonno-solenne");
+        assert_eq!(parsed[1].voice.as_deref(), Some("Lorenzo_it_M_1"));
+    }
+
+    #[test]
+    fn an_unknown_voice_is_refused_and_the_accepted_ones_are_named() {
+        let installed = vec!["Ginevra_it_F_1".to_string()];
+        let archive = archive_with_one_voice();
+        let err = audition_candidates(
+            &json!(["Ginevra_it_F_1", "Lorenzo_it_M_1"]),
+            &installed,
+            &archive,
+            &PathBuf::from("."),
+        )
+        .expect_err("a voice the engine does not have must be refused");
+        let msg = format!("{err}");
+        assert!(msg.contains("Lorenzo_it_M_1"), "{msg}");
+        assert!(msg.contains("Ginevra_it_F_1"), "the available voices must be named: {msg}");
+    }
+
+    #[test]
+    fn an_audition_sample_is_numbered_and_named_after_its_candidate() {
+        assert_eq!(sample_file_name(0, "Ginevra_it_F_1"), "01-Ginevra_it_F_1.wav");
+        assert_eq!(sample_file_name(3, "nonno solenne"), "04-nonno_solenne.wav");
     }
 }
