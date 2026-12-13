@@ -18,6 +18,11 @@
         "Italian"
       ],
       "voice_cloning": true,
+      "reference_clip_seconds": {
+        "min": 3,
+        "max": 20,
+        "note": "From the official model card: zero-shot cloning is designed for 3-20 s clips. A longer clip is imitated together with its pauses and delivery, and the clone drifts between blocks; the engine's own preflight in the plugin warns outside this window."
+      },
       "runtime": "qwentts.cpp (sidecar binary, compiled from source)",
       "runtime_repo": "https://github.com/ServeurpersoCom/qwentts.cpp",
       "runtime_build_commands": {
@@ -1528,6 +1533,11 @@
       ],
       "language_source": "model/src/zonos3/registries/languages.json (server rows, 44 codes, official order)",
       "voice_cloning": true,
+      "reference_clip_seconds": {
+        "min": 5,
+        "max": 60,
+        "note": "Zyphra: zero-shot cloning from a 5-60 s reference recording."
+      },
       "runtime": "zonos3-server + zonos3-cli (native C++/ggml, compiled from unmodified upstream sources)",
       "runtime_repo": "https://github.com/Zyphra/ZONOS3-Mini",
       "runtime_commit": "a50e14117d99181ba7f28047b451ba03ba1a09a9",

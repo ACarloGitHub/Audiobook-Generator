@@ -231,7 +231,7 @@ pub fn validate_entry(
                 );
             } else {
                 warnings.push(
-                    "no transcript for the reference clip: some engines ignore it, others need it".into(),
+                    "no transcript for the reference clip: a clone without the text imitates only the timbre and is less faithful. Ask the user for the text of the recording, or generate the clip from a voice of the app so its text is known".into(),
                 );
             }
         }
@@ -246,8 +246,46 @@ pub fn validate_entry(
 
 /// Import a voice: copy any reference clip into the archive, then save the entry.
 /// A file that does not pass validation is not imported at all.
+/// The transcript of a clip: the one handed in, or the text file sitting next to
+/// the recording.
+///
+/// A transcript is what lets a cloning engine imitate the delivery and not only
+/// the timbre, so bringing it along is the default rather than an extra step. The
+/// lookup is deliberately local and obvious: same file name, `.txt` extension,
+/// which is how recordings already come in from a user.
+fn resolve_transcript(
+    given: Option<&str>,
+    reference: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    if let Some(text) = given.map(str::trim).filter(|text| !text.is_empty()) {
+        return (Some(text.to_string()), None);
+    }
+    let Some(clip) = reference else {
+        return (None, None);
+    };
+    let sidecar = clip.with_extension("txt");
+    let Ok(text) = std::fs::read_to_string(&sidecar) else {
+        return (None, None);
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return (None, None);
+    }
+    let name = sidecar
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    (
+        Some(text),
+        Some(format!(
+            "transcript read from '{name}', the text file next to the recording"
+        )),
+    )
+}
+
 pub fn add(dir: &Path, new: NewVoice<'_>, installed_voices: &[String], engine_needs_transcript: Option<bool>) -> Result<(VoiceEntry, Report, Option<PathBuf>)> {
     let id = slug(new.name);
+    let (transcript, transcript_note) = resolve_transcript(new.transcript, new.reference_audio);
     let mut archive = load(dir)?;
     let existing = archive.voices.iter().position(|v| v.id == id);
     if existing.is_some() && !new.replace {
@@ -259,7 +297,7 @@ pub fn add(dir: &Path, new: NewVoice<'_>, installed_voices: &[String], engine_ne
             language: new.language.map(str::to_string),
             voice: new.voice.map(str::to_string),
             reference_audio: None,
-            transcript: new.transcript.map(str::to_string),
+            transcript: transcript.clone(),
             tags: new.tags.to_vec(),
             created_at: Some(crate::recovery::now_stamp()),
             used_in: Vec::new(),
@@ -286,7 +324,7 @@ pub fn add(dir: &Path, new: NewVoice<'_>, installed_voices: &[String], engine_ne
                     language: new.language.map(str::to_string),
                     voice: new.voice.map(str::to_string),
                     reference_audio: Some(source.to_string_lossy().to_string()),
-                    transcript: new.transcript.map(str::to_string),
+                    transcript: transcript.clone(),
                     tags: new.tags.to_vec(),
                     created_at: Some(crate::recovery::now_stamp()),
                     used_in: Vec::new(),
@@ -330,7 +368,7 @@ pub fn add(dir: &Path, new: NewVoice<'_>, installed_voices: &[String], engine_ne
         language: new.language.map(str::to_string),
         voice: new.voice.map(str::to_string),
         reference_audio: stored_clip,
-        transcript: new.transcript.map(str::to_string),
+        transcript: transcript.clone(),
         tags: new.tags.to_vec(),
         created_at: Some(crate::recovery::now_stamp()),
         used_in: existing
@@ -339,7 +377,10 @@ pub fn add(dir: &Path, new: NewVoice<'_>, installed_voices: &[String], engine_ne
             .unwrap_or_default(),
     };
 
-    let report = validate_entry(&entry, installed_voices, engine_needs_transcript);
+    let mut report = validate_entry(&entry, installed_voices, engine_needs_transcript);
+    if let Some(note) = transcript_note {
+        report.warnings.push(note);
+    }
     if !report.ok() {
         // Remove the clip we just copied: nothing half-imported is left behind.
         if let Some(clip) = entry.reference_audio.as_deref() {
@@ -415,6 +456,71 @@ mod tests {
         let path = dir.join("source.wav");
         std::fs::write(&path, b"RIFFfake").unwrap();
         path
+    }
+
+    #[test]
+    fn the_transcript_next_to_the_recording_is_taken_without_being_asked() {
+        let dir = temp_dir("sidecar");
+        let path = clip(&dir);
+        std::fs::write(dir.join("source.txt"), "Il testo esatto della registrazione.\n").unwrap();
+        let (transcript, note) = resolve_transcript(None, Some(&path));
+        assert_eq!(
+            transcript.as_deref(),
+            Some("Il testo esatto della registrazione."),
+            "the text file next to the clip is the transcript"
+        );
+        assert!(note.unwrap_or_default().contains("source.txt"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_transcript_given_by_the_caller_wins_over_the_text_file() {
+        let dir = temp_dir("sidecar-explicit");
+        let path = clip(&dir);
+        std::fs::write(dir.join("source.txt"), "dal file").unwrap();
+        let (transcript, note) = resolve_transcript(Some("dal chiamante"), Some(&path));
+        assert_eq!(transcript.as_deref(), Some("dal chiamante"));
+        assert!(note.is_none(), "no note when nothing was inferred");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn without_a_text_file_the_transcript_stays_missing_and_is_reported() {
+        let dir = temp_dir("sidecar-missing");
+        let path = clip(&dir);
+        let (transcript, note) = resolve_transcript(None, Some(&path));
+        assert!(transcript.is_none());
+        assert!(note.is_none());
+        // The import says what is lost, and what to do about it.
+        let d2 = temp_dir("sidecar-missing-add");
+        let source = clip(&d2);
+        let (_, report, _) = add(
+            &d2,
+            NewVoice {
+                name: "voce senza testo",
+                description: Some("prova"),
+                engine_id: Some("Qwen3-TTS-12Hz-0.6B-Base"),
+                language: Some("Italian"),
+                voice: None,
+                reference_audio: Some(&source),
+                transcript: None,
+                tags: &[],
+                replace: false,
+            },
+            &[],
+            Some(false),
+        )
+        .unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("less faithful") && w.contains("Ask the user")),
+            "{:?}",
+            report.warnings
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&d2).ok();
     }
 
     #[test]

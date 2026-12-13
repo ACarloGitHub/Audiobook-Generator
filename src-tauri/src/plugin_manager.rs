@@ -438,6 +438,20 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
     params
 }
 
+/// The reference-clip window an engine declares, in seconds: the length its
+/// own documentation is written for.
+///
+/// Cloning engines imitate pauses and delivery as well as timbre, so a clip far
+/// outside the window is not a small detail: it is the material the clone is
+/// built from. The window lives here, in the registry, because it is model data.
+pub fn reference_clip_seconds(engine_id: &str) -> Option<(f64, f64)> {
+    let engine = registry_engine(engine_id)?;
+    let block = engine.get("reference_clip_seconds")?;
+    let min = block.get("min").and_then(|v| v.as_f64())?;
+    let max = block.get("max").and_then(|v| v.as_f64())?;
+    Some((min, max))
+}
+
 /// The "complaint -> knob" map the registry declares for an engine, if any.
 ///
 /// It answers the question an agent cannot answer by itself: the listener says

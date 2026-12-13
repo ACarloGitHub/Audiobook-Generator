@@ -282,11 +282,16 @@ pub fn synthesize_book(
     if let Some(path) = reference_audio {
         if let Some(info) = crate::audio_check::reference_info(Path::new(path)) {
             let mut messages: Vec<String> = Vec::new();
-            if info.duration_seconds < 3.0 || info.duration_seconds > 20.0 {
-                messages.push(format!(
-                    "reference is {:.1}s: Qwen voice cloning is designed for 3-20s clips",
-                    info.duration_seconds
-                ));
+            // The window is model data: read it, never restate it here.
+            if let Some((min, max)) =
+                crate::plugin_manager::reference_clip_seconds(&plugin.variant_name)
+            {
+                if info.duration_seconds < min || info.duration_seconds > max {
+                    messages.push(format!(
+                        "reference is {:.1}s: Qwen voice cloning is designed for {min:.0}-{max:.0}s clips",
+                        info.duration_seconds
+                    ));
+                }
             }
             if info.longest_silence_seconds > 1.5 {
                 messages.push(format!(
@@ -508,6 +513,17 @@ pub fn synthesize_book(
                                     }
                                     None => {
                                         chunk_extra.remove("ref_text");
+                                        // Without the text of the clip the clone
+                                        // imitates the timbre only: say it once per
+                                        // character, never per block.
+                                        if !warned_speakers.iter().any(|s| s == id) {
+                                            warned_speakers.push(id.clone());
+                                            if let Some(cb) = progress.as_deref_mut() {
+                                                cb(&format!(
+                                                    "WARN: '{id}' has a clip with no transcript: the clone imitates the timbre only and is less faithful. Ask the user for the text of the recording"
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                             }
