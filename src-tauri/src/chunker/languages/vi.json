@@ -1,0 +1,39 @@
+{
+  "language": "Vietnamese",
+  "codes": [
+    "vi"
+  ],
+  "aliases": [
+    "vietnamese",
+    "tiếng việt",
+    "tieng viet"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "và",
+    "hoặc",
+    "nhưng",
+    "vì",
+    "mặc dù",
+    "khi",
+    "nên",
+    "sau đó",
+    "nếu",
+    "tuy nhiên",
+    "rồi"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

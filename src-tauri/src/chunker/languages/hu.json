@@ -1,0 +1,47 @@
+{
+  "language": "Hungarian",
+  "codes": [
+    "hu"
+  ],
+  "aliases": [
+    "hungarian",
+    "magyar"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "és",
+    "vagy",
+    "de",
+    "mert",
+    "bár",
+    "amikor",
+    "ezért",
+    "aztán",
+    "ha",
+    "azonban",
+    "majd"
+  ],
+  "abbreviations": [
+    "dr",
+    "prof",
+    "pl",
+    "stb",
+    "ill",
+    "kb",
+    "sz",
+    "o"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

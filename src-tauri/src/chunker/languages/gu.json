@@ -1,0 +1,36 @@
+{
+  "language": "Gujarati",
+  "codes": [
+    "gu"
+  ],
+  "aliases": [
+    "gujarati",
+    "ગુજરાતી"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "।",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "અને",
+    "અથવા",
+    "પરંતુ",
+    "કારણ કે",
+    "જોકે",
+    "જ્યારે",
+    "તેથી",
+    "પછી",
+    "જો"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,35 @@
+{
+  "language": "Chinese",
+  "codes": [
+    "zh",
+    "zh-cn",
+    "zh-hant"
+  ],
+  "aliases": [
+    "chinese",
+    "mandarin",
+    "cantonese",
+    "yue",
+    "中文",
+    "普通话"
+  ],
+  "word_spaces": false,
+  "sentence_end": [
+    ".",
+    "。",
+    "！",
+    "？",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    "，",
+    "；",
+    "：",
+    "、"
+  ],
+  "connectors": [],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Niente connettivi: non ci sono spazi fra le parole. Contano la punteggiatura cinese (。，；：、) e il taglio a confine di carattere. Il cantonese usa la stessa punteggiatura scritta, quindi ricade qui."
+}

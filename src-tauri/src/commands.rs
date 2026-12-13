@@ -625,7 +625,7 @@ pub async fn split_and_retry_chunk(
         .ok_or_else(|| format!("chunk {} is not recorded as failed", chunk_index + 1))?;
 
     let n = n_parts.clamp(2, 10);
-    let parts = crate::chunker::split_text_balanced(&text, n);
+    let parts = crate::chunker::split_text_balanced(&text, n, params.language.as_deref());
     if parts.len() < 2 {
         return Err("text is too short to split into parts".to_string());
     }
@@ -841,7 +841,12 @@ pub async fn synthesize_demo(
     let defaults = plugin_manager::defaults_for(&engine_id);
     let effective_max_chars = max_chars.unwrap_or(defaults.chunk_max_chars as usize);
     let effective_max_words = max_words.unwrap_or(1000);
-    let chunks = crate::chunker::chunk_text(&text, effective_max_words, effective_max_chars);
+    let chunks = crate::chunker::chunk_text(
+        &text,
+        effective_max_words,
+        effective_max_chars,
+        language.as_deref(),
+    );
     if chunks.is_empty() {
         return Err("empty text after chunking".to_string());
     }
@@ -1089,6 +1094,7 @@ pub async fn start_generation(
         let variant_name = vox_plugin.variant_name.clone();
         let vox_paths = vox_plugin.paths.clone();
         let ref_audio_task = reference_audio.clone();
+        let lang_task = language.clone();
         let extra_task = extra_map.clone();
         let only_task = only_chapters.clone();
 
@@ -1100,6 +1106,7 @@ pub async fn start_generation(
             crate::plugins::voxcpm2::synthesize_book(
                 &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
                 ref_audio_task.as_deref(),
+                lang_task.as_deref(),
                 only_task.as_deref(),
                 &extra_task,
                 Some(cb),
@@ -1126,6 +1133,9 @@ pub async fn start_generation(
         let variant_name = oute_plugin.variant_name.clone();
         let extra_task = extra_map.clone();
         let only_task = only_chapters.clone();
+        // Not sent to the engine (OuteTTS detects the language itself): used only
+        // to pick the splitting rules for this book.
+        let lang_task = language.clone();
 
         let result = tokio::task::spawn_blocking(move || {
             let p = crate::plugins::outetts::OuteTTSPlugin::new(models_dir, &variant_name);
@@ -1134,6 +1144,7 @@ pub async fn start_generation(
             });
             crate::plugins::outetts::synthesize_book(
                 &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
+                lang_task.as_deref(),
                 only_task.as_deref(),
                 &extra_task,
                 Some(cb),

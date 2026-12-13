@@ -1,0 +1,46 @@
+{
+  "language": "Latvian",
+  "codes": [
+    "lv"
+  ],
+  "aliases": [
+    "latvian",
+    "latviešu",
+    "latviesu"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "un",
+    "vai",
+    "bet",
+    "jo",
+    "lai gan",
+    "kad",
+    "tāpēc",
+    "tad",
+    "ja",
+    "tomēr"
+  ],
+  "abbreviations": [
+    "dr",
+    "prof",
+    "piem",
+    "u.c",
+    "u.tml",
+    "nr",
+    "lpp"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

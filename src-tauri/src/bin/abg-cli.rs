@@ -692,7 +692,7 @@ async fn run_synthesize(args: SynthArgs) -> Result<PathBuf> {
 
     let defaults = defaults_for(&args.engine);
     let max_chars = args.max_chars.unwrap_or(defaults.chunk_max_chars as usize);
-    let chunks = chunker::chunk_text(&text, 1000, max_chars);
+    let chunks = chunker::chunk_text(&text, 1000, max_chars, args.language.as_deref());
     if chunks.is_empty() {
         bail!("empty text after chunking");
     }
@@ -1575,6 +1575,14 @@ fn tool_book(args: &serde_json::Value) -> Result<String> {
             if chapters.is_empty() {
                 bail!("the book produced no chapters: nothing to read");
             }
+            // The splitting rules belong to the language being read: the
+            // document's own when the file declares one, otherwise the session's.
+            let document = input::parse_document(Path::new(path)).ok();
+            let preview_language = document
+                .as_ref()
+                .and_then(|b| b.language.clone())
+                .or_else(|| s.language.clone());
+            let preview_language = preview_language.as_deref();
             let title = s.book_title.clone().unwrap_or_else(|| "book".to_string());
             let chunk_budget = s
                 .engine
@@ -1599,7 +1607,7 @@ fn tool_book(args: &serde_json::Value) -> Result<String> {
                         serde_json::json!({
                             "chapter": c.title,
                             "total_chars": c.text.chars().count(),
-                            "chunks": chunk_budget.map(|b| chunker::chunk_text(&c.text, 1000, b).len()),
+                            "chunks": chunk_budget.map(|b| chunker::chunk_text(&c.text, 1000, b, preview_language).len()),
                         })
                     })
                     .collect();
@@ -1629,7 +1637,7 @@ fn tool_book(args: &serde_json::Value) -> Result<String> {
                 "offset": start,
                 "limit": limit,
                 "next_offset": next,
-                "chunks": chunk_budget.map(|b| chunker::chunk_text(&chapter.text, 1000, b).len()),
+                "chunks": chunk_budget.map(|b| chunker::chunk_text(&chapter.text, 1000, b, preview_language).len()),
                 "text": window,
             });
             if next.is_none() && start >= total_chars {
@@ -2820,7 +2828,8 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
             let p = audiobook_generator_lib::plugins::voxcpm2::VoxCpm2Plugin::new(paths, &engine_c);
             audiobook_generator_lib::plugins::voxcpm2::synthesize_book(
                 &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.reference.as_deref(), params.only.as_deref(),
+                params.reference.as_deref(), params.language.as_deref(),
+                params.only.as_deref(),
                 &params.extra, Some(cb),
             )
         })
@@ -2835,6 +2844,7 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
             let p = audiobook_generator_lib::plugins::outetts::OuteTTSPlugin::new(models_dir, &engine_c);
             audiobook_generator_lib::plugins::outetts::synthesize_book(
                 &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
+                params.language.as_deref(),
                 params.only.as_deref(), &params.extra, Some(cb),
             )
         })

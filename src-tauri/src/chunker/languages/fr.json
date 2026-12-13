@@ -1,0 +1,57 @@
+{
+  "language": "French",
+  "codes": [
+    "fr"
+  ],
+  "aliases": [
+    "french",
+    "français",
+    "francais"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "et",
+    "ou",
+    "mais",
+    "car",
+    "parce que",
+    "donc",
+    "alors",
+    "pourtant",
+    "puisque",
+    "quand",
+    "lorsque",
+    "cependant",
+    "tandis que",
+    "comme"
+  ],
+  "abbreviations": [
+    "m",
+    "mm",
+    "mme",
+    "dr",
+    "pr",
+    "cf",
+    "etc",
+    "p",
+    "pp",
+    "vol",
+    "chap",
+    "fig",
+    "n°",
+    "env"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

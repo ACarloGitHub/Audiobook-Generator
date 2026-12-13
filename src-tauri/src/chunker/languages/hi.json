@@ -1,0 +1,37 @@
+{
+  "language": "Hindi",
+  "codes": [
+    "hi"
+  ],
+  "aliases": [
+    "hindi",
+    "हिन्दी"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "।",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "और",
+    "या",
+    "लेकिन",
+    "क्योंकि",
+    "हालांकि",
+    "जब",
+    "इसलिए",
+    "फिर",
+    "अगर"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Il punto fermo devanagari è '।' (U+0964): è nella punteggiatura di fine frase insieme al punto occidentale."
+}

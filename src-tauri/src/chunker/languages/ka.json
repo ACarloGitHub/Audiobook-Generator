@@ -1,0 +1,36 @@
+{
+  "language": "Georgian",
+  "codes": [
+    "ka"
+  ],
+  "aliases": [
+    "georgian",
+    "ქართული"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "და",
+    "ან",
+    "მაგრამ",
+    "რადგან",
+    "თუმცა",
+    "როცა",
+    "ამიტომ",
+    "შემდეგ",
+    "თუ"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,50 @@
+{
+  "language": "Czech",
+  "codes": [
+    "cs"
+  ],
+  "aliases": [
+    "czech",
+    "čeština",
+    "cestina"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "a",
+    "nebo",
+    "ale",
+    "protože",
+    "ačkoli",
+    "když",
+    "takže",
+    "potom",
+    "jestli",
+    "však",
+    "i"
+  ],
+  "abbreviations": [
+    "p",
+    "pan",
+    "dr",
+    "prof",
+    "např",
+    "tj",
+    "atd",
+    "apod",
+    "č",
+    "str"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,45 @@
+{
+  "language": "Ukrainian",
+  "codes": [
+    "uk"
+  ],
+  "aliases": [
+    "ukrainian",
+    "українська"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "і",
+    "або",
+    "але",
+    "тому що",
+    "хоча",
+    "коли",
+    "тому",
+    "потім",
+    "якщо",
+    "однак",
+    "та"
+  ],
+  "abbreviations": [
+    "г",
+    "тобто",
+    "др",
+    "стор",
+    "рис",
+    "вік"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

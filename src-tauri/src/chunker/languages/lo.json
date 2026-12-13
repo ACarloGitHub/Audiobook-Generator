@@ -1,0 +1,25 @@
+{
+  "language": "Lao",
+  "codes": [
+    "lo"
+  ],
+  "aliases": [
+    "lao",
+    "ພາສາລາວ"
+  ],
+  "word_spaces": false,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Come il thai: spazi fra le frasi, niente confini di parola affidabili."
+}

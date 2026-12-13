@@ -1,0 +1,52 @@
+{
+  "language": "Norwegian",
+  "codes": [
+    "no",
+    "nb",
+    "nn"
+  ],
+  "aliases": [
+    "norwegian",
+    "norsk",
+    "bokmål",
+    "bokmal"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "og",
+    "eller",
+    "men",
+    "fordi",
+    "selv om",
+    "mens",
+    "så",
+    "derfor",
+    "når",
+    "hvis",
+    "likevel"
+  ],
+  "abbreviations": [
+    "hr",
+    "fru",
+    "dr",
+    "prof",
+    "f.eks",
+    "dvs",
+    "osv",
+    "nr",
+    "s"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

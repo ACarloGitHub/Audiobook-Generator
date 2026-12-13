@@ -1,0 +1,39 @@
+{
+  "language": "Arabic",
+  "codes": [
+    "ar"
+  ],
+  "aliases": [
+    "arabic",
+    "العربية"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "؟",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    "،",
+    ";",
+    "؛"
+  ],
+  "connectors": [
+    "و",
+    "أو",
+    "لكن",
+    "لأن",
+    "رغم أن",
+    "عندما",
+    "لذلك",
+    "ثم",
+    "إذا",
+    "مع ذلك"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Punto interrogativo '؟' e virgola '،' arabe: sono nella punteggiatura, altrimenti il testo arabo non si spezza mai."
+}

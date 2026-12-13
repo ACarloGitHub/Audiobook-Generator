@@ -1,0 +1,28 @@
+{
+  "language": "Japanese",
+  "codes": [
+    "ja"
+  ],
+  "aliases": [
+    "japanese",
+    "日本語"
+  ],
+  "word_spaces": false,
+  "sentence_end": [
+    ".",
+    "。",
+    "！",
+    "？",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    "、",
+    "，",
+    "；"
+  ],
+  "connectors": [],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Niente connettivi: konjunzioni come しかし non sono separate da spazi. Contano 。 per la frase e 、 per la proposizione, più il taglio a confine di carattere."
+}

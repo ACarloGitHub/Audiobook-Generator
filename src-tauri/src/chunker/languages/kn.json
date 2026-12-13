@@ -1,0 +1,34 @@
+{
+  "language": "Kannada",
+  "codes": [
+    "kn"
+  ],
+  "aliases": [
+    "kannada",
+    "ಕನ್ನಡ"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "ಮತ್ತು",
+    "ಅಥವಾ",
+    "ಆದರೆ",
+    "ಏಕೆಂದರೆ",
+    "ಆದಾಗ್ಯೂ",
+    "ಯಾವಾಗ",
+    "ಆದ್ದರಿಂದ",
+    "ನಂತರ"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

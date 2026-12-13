@@ -1,0 +1,34 @@
+{
+  "language": "Telugu",
+  "codes": [
+    "te"
+  ],
+  "aliases": [
+    "telugu",
+    "తెలుగు"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "మరియు",
+    "లేదా",
+    "కానీ",
+    "ఎందుకంటే",
+    "అయినప్పటికీ",
+    "అప్పుడు",
+    "కాబట్టి",
+    "తరువాత"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

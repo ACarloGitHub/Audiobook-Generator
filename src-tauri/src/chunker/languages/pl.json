@@ -1,0 +1,51 @@
+{
+  "language": "Polish",
+  "codes": [
+    "pl"
+  ],
+  "aliases": [
+    "polish",
+    "polski"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "i",
+    "lub",
+    "ale",
+    "bo",
+    "ponieważ",
+    "chociaż",
+    "gdy",
+    "więc",
+    "potem",
+    "jeśli",
+    "jednak",
+    "oraz"
+  ],
+  "abbreviations": [
+    "pan",
+    "pani",
+    "dr",
+    "prof",
+    "np",
+    "tzn",
+    "tj",
+    "itd",
+    "itp",
+    "nr",
+    "str"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

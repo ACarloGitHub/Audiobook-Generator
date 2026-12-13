@@ -1,0 +1,37 @@
+{
+  "language": "Swahili",
+  "codes": [
+    "sw"
+  ],
+  "aliases": [
+    "swahili",
+    "kiswahili"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "na",
+    "au",
+    "lakini",
+    "kwa sababu",
+    "ingawa",
+    "wakati",
+    "kwa hiyo",
+    "kisha",
+    "ikiwa",
+    "basi"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

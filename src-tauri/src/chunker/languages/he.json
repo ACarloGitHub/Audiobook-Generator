@@ -1,0 +1,37 @@
+{
+  "language": "Hebrew",
+  "codes": [
+    "he"
+  ],
+  "aliases": [
+    "hebrew",
+    "עברית"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "ו",
+    "או",
+    "אבל",
+    "כי",
+    "למרות ש",
+    "כאשר",
+    "לכן",
+    "אז",
+    "אם",
+    "עם זאת"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "L'ebraico scrive da destra a sinistra: la punteggiatura resta quella occidentale, i connettivi sono parole separate da spazi."
+}

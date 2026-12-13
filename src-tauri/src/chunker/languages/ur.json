@@ -1,0 +1,35 @@
+{
+  "language": "Urdu",
+  "codes": [
+    "ur"
+  ],
+  "aliases": [
+    "urdu",
+    "اردو"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "۔",
+    "?",
+    "؟"
+  ],
+  "clause_end": [
+    ",",
+    "،"
+  ],
+  "connectors": [
+    "اور",
+    "یا",
+    "لیکن",
+    "کیونکہ",
+    "اگرچہ",
+    "جب",
+    "اس لیے",
+    "پھر",
+    "اگر"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "La fine di frase in urdu è '۔' (U+06D4), non il punto: senza, il testo non si spezza."
+}

@@ -1,0 +1,49 @@
+{
+  "language": "Romanian",
+  "codes": [
+    "ro"
+  ],
+  "aliases": [
+    "romanian",
+    "română",
+    "romana"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "și",
+    "sau",
+    "dar",
+    "pentru că",
+    "deși",
+    "când",
+    "deci",
+    "apoi",
+    "dacă",
+    "însă",
+    "iar"
+  ],
+  "abbreviations": [
+    "dl",
+    "dna",
+    "dr",
+    "prof",
+    "ex",
+    "etc",
+    "nr",
+    "pag",
+    "vol"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

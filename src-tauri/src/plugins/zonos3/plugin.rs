@@ -951,7 +951,12 @@ const TRUNCATION_TOLERANCE: f64 = 0.12;
 /// the budget, because every block boundary is a fresh prosody decision and the
 /// engine accepts far longer requests (ceiling 2000 frames, ~133 s). Opt out with
 /// `merge_paragraphs = false` in the parameters.
-fn chapter_for_speech(text: &str, max_chars: usize, extra: &HashMap<String, String>) -> String {
+fn chapter_for_speech(
+    text: &str,
+    max_chars: usize,
+    extra: &HashMap<String, String>,
+    language: Option<&str>,
+) -> String {
     // Default OFF: merging produced requests the engine closed early (prova D,
     // 2026-12-08), so it is an explicit experiment, never the default. The value
     // comes from the panel, the CLI or the session, exactly like any parameter.
@@ -960,7 +965,7 @@ fn chapter_for_speech(text: &str, max_chars: usize, extra: &HashMap<String, Stri
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
         .unwrap_or(false);
     if merge {
-        chunker::merge_paragraphs(text, max_chars)
+        chunker::merge_paragraphs(text, max_chars, language)
     } else {
         text.to_string()
     }
@@ -1288,7 +1293,7 @@ pub fn synthesize_book(
             Option<crate::direction::Direction>,
         )> = match plan.as_ref() {
                 Some(p) => {
-                    let chapter_text = chapter_for_speech(&chapter.text, max_chars, extra);
+                    let chapter_text = chapter_for_speech(&chapter.text, max_chars, extra, language);
                     let cut = crate::direction::segments(
                         &chapter_text,
                         p.marks_for(&chapter.title),
@@ -1317,6 +1322,7 @@ pub fn synthesize_book(
                             &segment.text,
                             max_words,
                             max_chars,
+                            language,
                         )) {
                             items.push((
                                 piece,
@@ -1329,9 +1335,10 @@ pub fn synthesize_book(
                     items
                 }
                 None => chunker::chunk_text(
-                    &chapter_for_speech(&chapter.text, max_chars, extra),
+                    &chapter_for_speech(&chapter.text, max_chars, extra, language),
                     max_words,
                     max_chars,
+                    language,
                 )
                     .into_iter()
                     .map(|text| (text, None, None, None))

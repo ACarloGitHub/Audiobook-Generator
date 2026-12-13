@@ -1,0 +1,59 @@
+{
+  "language": "Spanish",
+  "codes": [
+    "es"
+  ],
+  "aliases": [
+    "spanish",
+    "español",
+    "espanol"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…",
+    "¡",
+    "¿"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "y",
+    "o",
+    "pero",
+    "sino",
+    "porque",
+    "aunque",
+    "mientras",
+    "entonces",
+    "pues",
+    "cuando",
+    "sin embargo",
+    "además",
+    "luego"
+  ],
+  "abbreviations": [
+    "sr",
+    "sra",
+    "srta",
+    "dr",
+    "dra",
+    "prof",
+    "ud",
+    "uds",
+    "etc",
+    "p",
+    "pp",
+    "n°",
+    "cap",
+    "fig",
+    "vol"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

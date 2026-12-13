@@ -1,0 +1,55 @@
+{
+  "language": "Portuguese",
+  "codes": [
+    "pt"
+  ],
+  "aliases": [
+    "portuguese",
+    "português",
+    "portugues"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "e",
+    "ou",
+    "mas",
+    "porque",
+    "pois",
+    "embora",
+    "enquanto",
+    "então",
+    "porém",
+    "contudo",
+    "quando",
+    "além disso",
+    "assim"
+  ],
+  "abbreviations": [
+    "sr",
+    "sra",
+    "dr",
+    "dra",
+    "prof",
+    "etc",
+    "p",
+    "pp",
+    "nº",
+    "cap",
+    "fig",
+    "vol",
+    "ex"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

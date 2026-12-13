@@ -1,0 +1,36 @@
+{
+  "language": "Punjabi",
+  "codes": [
+    "pa"
+  ],
+  "aliases": [
+    "punjabi",
+    "ਪੰਜਾਬੀ"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "।",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "ਅਤੇ",
+    "ਜਾਂ",
+    "ਪਰ",
+    "ਕਿਉੰਕਿ",
+    "ਹਾਲਾਂਕਿ",
+    "ਜਦੋਂ",
+    "ਇਸ ਲਈ",
+    "ਫਿਰ",
+    "ਜੇ"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

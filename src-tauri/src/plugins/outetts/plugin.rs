@@ -652,6 +652,9 @@ pub fn synthesize_book(
     max_words: usize,
     max_chars: usize,
     ffmpeg: Option<&Path>,
+    // Language label, used only to pick the splitting rules: this engine takes
+    // no language argument of its own.
+    language: Option<&str>,
     only: Option<&[String]>,
     extra: &std::collections::HashMap<String, String>,
     mut progress: Option<Box<dyn FnMut(&str) + Send>>,
@@ -740,7 +743,7 @@ pub fn synthesize_book(
         let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
         std::fs::create_dir_all(&chapter_dir)?;
 
-        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars);
+        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars, language);
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!(
                 "Chapter {}/{}: {} ({} chunks)",

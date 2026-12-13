@@ -1,0 +1,48 @@
+{
+  "language": "Swedish",
+  "codes": [
+    "sv"
+  ],
+  "aliases": [
+    "swedish",
+    "svenska"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "och",
+    "eller",
+    "men",
+    "eftersom",
+    "fast",
+    "medan",
+    "så",
+    "därför",
+    "när",
+    "om",
+    "dock"
+  ],
+  "abbreviations": [
+    "hr",
+    "fru",
+    "dr",
+    "prof",
+    "t.ex",
+    "dvs",
+    "osv",
+    "nr",
+    "s"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,47 @@
+{
+  "language": "Finnish",
+  "codes": [
+    "fi"
+  ],
+  "aliases": [
+    "finnish",
+    "suomi"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "ja",
+    "tai",
+    "mutta",
+    "koska",
+    "vaikka",
+    "kun",
+    "joten",
+    "sitten",
+    "jos",
+    "myös",
+    "kuitenkin"
+  ],
+  "abbreviations": [
+    "hr",
+    "dr",
+    "prof",
+    "esim",
+    "jne",
+    "ym",
+    "nro",
+    "s"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,36 @@
+{
+  "language": "Korean",
+  "codes": [
+    "ko"
+  ],
+  "aliases": [
+    "korean",
+    "한국어"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "그리고",
+    "또는",
+    "하지만",
+    "왼나하면",
+    "그러나",
+    "그래서",
+    "그런데",
+    "만약",
+    "따라서"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Il coreano separa le parole con spazi, quindi i connettivi funzionano come in italiano."
+}

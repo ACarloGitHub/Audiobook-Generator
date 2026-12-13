@@ -1,0 +1,44 @@
+{
+  "language": "Greek",
+  "codes": [
+    "el"
+  ],
+  "aliases": [
+    "greek",
+    "ελληνικά",
+    "ellinika"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    ";",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ":"
+  ],
+  "connectors": [
+    "και",
+    "ή",
+    "αλλά",
+    "γιατί",
+    "αν και",
+    "όταν",
+    "γι' αυτό",
+    "έπειτα",
+    "αν",
+    "ωστόσο",
+    "και όμως"
+  ],
+  "abbreviations": [
+    "κ",
+    "κο",
+    "π.\\u03c7",
+    "σελ",
+    "εκ"
+  ],
+  "verified": "2026-12-08",
+  "note": "Il greco usa il punto interrogativo ';' (U+037E) e non il '?': è nella punteggiatura di fine frase."
+}

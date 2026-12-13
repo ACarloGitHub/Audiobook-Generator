@@ -1,0 +1,45 @@
+{
+  "language": "Malay",
+  "codes": [
+    "ms"
+  ],
+  "aliases": [
+    "malay",
+    "bahasa melayu"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "dan",
+    "atau",
+    "tetapi",
+    "kerana",
+    "walaupun",
+    "apabila",
+    "jadi",
+    "kemudian",
+    "jika",
+    "namun",
+    "serta"
+  ],
+  "abbreviations": [
+    "dr",
+    "prof",
+    "mis",
+    "dll",
+    "no",
+    "hlm"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,45 @@
+{
+  "language": "Tagalog",
+  "codes": [
+    "tl"
+  ],
+  "aliases": [
+    "tagalog",
+    "filipino"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "at",
+    "o",
+    "pero",
+    "dahil",
+    "kahit",
+    "habang",
+    "kaya",
+    "pagkatapos",
+    "kung",
+    "subalit",
+    "tapos"
+  ],
+  "abbreviations": [
+    "dr",
+    "g",
+    "bb",
+    "hal",
+    "atbp",
+    "blg"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

@@ -1,0 +1,48 @@
+{
+  "language": "Danish",
+  "codes": [
+    "da"
+  ],
+  "aliases": [
+    "danish",
+    "dansk"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "og",
+    "eller",
+    "men",
+    "fordi",
+    "selvom",
+    "mens",
+    "så",
+    "derfor",
+    "når",
+    "hvis",
+    "dog"
+  ],
+  "abbreviations": [
+    "hr",
+    "fru",
+    "dr",
+    "prof",
+    "f.eks",
+    "dvs",
+    "osv",
+    "nr",
+    "s"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

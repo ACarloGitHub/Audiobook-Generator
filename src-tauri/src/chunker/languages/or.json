@@ -1,0 +1,36 @@
+{
+  "language": "Odia",
+  "codes": [
+    "or"
+  ],
+  "aliases": [
+    "odia",
+    "oriya",
+    "ଓଡ଼ିଆ"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "।",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "ଏବଂ",
+    "କିମ୍ବା",
+    "କିନ୍ତୁ",
+    "କାରଣ",
+    "ଯଦିଓ",
+    "ଯେତେବେଳେ",
+    "ତେଣୁ",
+    "ପରେ"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

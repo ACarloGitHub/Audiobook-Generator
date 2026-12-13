@@ -1,0 +1,49 @@
+{
+  "language": "Russian",
+  "codes": [
+    "ru"
+  ],
+  "aliases": [
+    "russian",
+    "русский"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "и",
+    "или",
+    "но",
+    "потому что",
+    "хотя",
+    "когда",
+    "поэтому",
+    "затем",
+    "если",
+    "однако",
+    "а"
+  ],
+  "abbreviations": [
+    "г",
+    "гг",
+    "т.д",
+    "т.е",
+    "др",
+    "проф",
+    "стр",
+    "рис",
+    "том",
+    "век"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

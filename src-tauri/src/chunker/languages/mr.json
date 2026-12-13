@@ -1,0 +1,36 @@
+{
+  "language": "Marathi",
+  "codes": [
+    "mr"
+  ],
+  "aliases": [
+    "marathi",
+    "मराठी"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "।",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "आणि",
+    "किंवा",
+    "पण",
+    "कारण",
+    "जरी",
+    "जेव्हा",
+    "म्हणून",
+    "नंतर",
+    "जर"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

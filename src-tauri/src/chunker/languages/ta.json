@@ -1,0 +1,34 @@
+{
+  "language": "Tamil",
+  "codes": [
+    "ta"
+  ],
+  "aliases": [
+    "tamil",
+    "தமிழ்"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "மற்றும்",
+    "அல்லது",
+    "ஆனால்",
+    "ஏனெனில்",
+    "இருந்தாலும்",
+    "போது",
+    "எனவே",
+    "பிறகு"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

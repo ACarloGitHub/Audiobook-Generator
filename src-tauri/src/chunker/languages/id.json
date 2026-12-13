@@ -1,0 +1,48 @@
+{
+  "language": "Indonesian",
+  "codes": [
+    "id"
+  ],
+  "aliases": [
+    "indonesian",
+    "bahasa indonesia"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "dan",
+    "atau",
+    "tetapi",
+    "karena",
+    "meskipun",
+    "ketika",
+    "jadi",
+    "lalu",
+    "jika",
+    "namun",
+    "sehingga"
+  ],
+  "abbreviations": [
+    "bpk",
+    "ibu",
+    "dr",
+    "prof",
+    "mis",
+    "dll",
+    "dsb",
+    "no",
+    "hlm"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

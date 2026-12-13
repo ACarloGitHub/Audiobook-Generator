@@ -1,0 +1,34 @@
+{
+  "language": "Malayalam",
+  "codes": [
+    "ml"
+  ],
+  "aliases": [
+    "malayalam",
+    "മലയാളം"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";"
+  ],
+  "connectors": [
+    "കൂടാതെ",
+    "അല്ലെങ്കിൽ",
+    "പക്ഷേ",
+    "കാരണം",
+    "എന്നിരുന്നാലും",
+    "എപ്പോൾ",
+    "അതിനാൽ",
+    "ശേഷം"
+  ],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

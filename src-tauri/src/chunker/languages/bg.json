@@ -1,0 +1,44 @@
+{
+  "language": "Bulgarian",
+  "codes": [
+    "bg"
+  ],
+  "aliases": [
+    "bulgarian",
+    "български"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "и",
+    "или",
+    "но",
+    "защото",
+    "въпреки че",
+    "когато",
+    "затова",
+    "след това",
+    "ако",
+    "обаче",
+    "а"
+  ],
+  "abbreviations": [
+    "г",
+    "стр",
+    "т.н",
+    "др",
+    "рис"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

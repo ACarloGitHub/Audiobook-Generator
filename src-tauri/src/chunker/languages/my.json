@@ -1,0 +1,26 @@
+{
+  "language": "Burmese",
+  "codes": [
+    "my"
+  ],
+  "aliases": [
+    "burmese",
+    "ဗမာ"
+  ],
+  "word_spaces": false,
+  "sentence_end": [
+    ".",
+    "။",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    "၊"
+  ],
+  "connectors": [],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Il birmano chiude la frase con '။' e separa le proposizioni con '၊': sono nella punteggiatura."
+}

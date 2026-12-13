@@ -1,0 +1,68 @@
+{
+  "language": "English",
+  "codes": [
+    "en"
+  ],
+  "aliases": [
+    "english",
+    "us english",
+    "uk english",
+    "en-us",
+    "en-gb"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "and",
+    "or",
+    "but",
+    "so",
+    "because",
+    "although",
+    "though",
+    "while",
+    "whereas",
+    "yet",
+    "then",
+    "however",
+    "therefore",
+    "if",
+    "unless",
+    "since"
+  ],
+  "abbreviations": [
+    "mr",
+    "mrs",
+    "ms",
+    "dr",
+    "prof",
+    "st",
+    "jr",
+    "sr",
+    "vs",
+    "etc",
+    "e.g",
+    "i.e",
+    "fig",
+    "vol",
+    "ed",
+    "no",
+    "pp",
+    "ch",
+    "cf",
+    "inc",
+    "ltd"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

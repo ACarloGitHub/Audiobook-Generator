@@ -1,0 +1,26 @@
+{
+  "language": "Khmer",
+  "codes": [
+    "km"
+  ],
+  "aliases": [
+    "khmer",
+    "ខ្មែរ"
+  ],
+  "word_spaces": false,
+  "sentence_end": [
+    ".",
+    "។",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    "៕"
+  ],
+  "connectors": [],
+  "abbreviations": [],
+  "verified": "2026-12-08",
+  "note": "Il khmer chiude la frase con '។' (khan): è nella punteggiatura di fine frase."
+}

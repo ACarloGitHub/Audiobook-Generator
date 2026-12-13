@@ -1,0 +1,61 @@
+{
+  "language": "German",
+  "codes": [
+    "de"
+  ],
+  "aliases": [
+    "german",
+    "deutsch"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "und",
+    "oder",
+    "aber",
+    "denn",
+    "weil",
+    "obwohl",
+    "während",
+    "doch",
+    "sondern",
+    "dann",
+    "deshalb",
+    "trotzdem",
+    "wenn",
+    "als",
+    "damit",
+    "sobald"
+  ],
+  "abbreviations": [
+    "hr",
+    "fr",
+    "dr",
+    "prof",
+    "bzgl",
+    "bzw",
+    "ca",
+    "d.h",
+    "u.a",
+    "z.b",
+    "usw",
+    "vgl",
+    "nr",
+    "s",
+    "abb",
+    "kap",
+    "bzw."
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}

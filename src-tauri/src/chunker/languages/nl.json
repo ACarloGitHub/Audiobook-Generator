@@ -1,0 +1,50 @@
+{
+  "language": "Dutch",
+  "codes": [
+    "nl"
+  ],
+  "aliases": [
+    "dutch",
+    "nederlands"
+  ],
+  "word_spaces": true,
+  "sentence_end": [
+    ".",
+    "!",
+    "?",
+    "…"
+  ],
+  "clause_end": [
+    ",",
+    ";",
+    ":"
+  ],
+  "connectors": [
+    "en",
+    "of",
+    "maar",
+    "want",
+    "omdat",
+    "hoewel",
+    "terwijl",
+    "dus",
+    "toch",
+    "wanneer",
+    "als",
+    "daarom",
+    "maar ook"
+  ],
+  "abbreviations": [
+    "dhr",
+    "mevr",
+    "dr",
+    "prof",
+    "bijv",
+    "d.w.z",
+    "enz",
+    "nr",
+    "blz"
+  ],
+  "verified": "2026-12-08",
+  "note": "Lista corta dei connettivi piu' comuni: un verbo o un avverbio mancante non rompe il taglio, semplicemente non lo guida."
+}
