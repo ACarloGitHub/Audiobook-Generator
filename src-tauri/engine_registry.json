@@ -1598,7 +1598,7 @@
           ],
           "char_limit_recommended": 1200,
           "char_limit_max": 2000,
-          "char_limit_note": "Zyphra declares NO character limit: the official budget is max_frames=2000 at 15 Hz, i.e. ~133 s of audio per request (measured 2026-12-02: complete at 1759 characters / 116.5 s, truncated at 2639). 1200 is our conservative recommendation and 2000 the ceiling derived from the official frame budget - both are our measurements, not numbers declared by Zyphra.",
+          "char_limit_note": "Zyphra declares NO character limit: the official budget is max_frames=2000 at 15 Hz, i.e. ~133 s of audio per request (measured 2026-12-02: complete at 1759 characters / 116.5 s, truncated at 2639). 1200 is our conservative recommendation and 2000 the ceiling derived from the official frame budget - both are our measurements, not numbers declared by Zyphra. THE BUDGET STAYS AT 1200 (confirmed with Carlo, 2026-12-13): the 32768-position context carries the prompt and the reference clip as well as the generated frames, so text cannot grow without eating into them. Do not raise it to get longer blocks; the evidence that the original value was chosen with this in mind is why it came back after the longer-block experiment.",
           "requires_speaker_encoder": true,
           "requires_reference_transcript": false,
           "files": [
