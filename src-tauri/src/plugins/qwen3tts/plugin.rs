@@ -502,15 +502,22 @@ pub fn synthesize_book(
                                 }
                             }
                             if let Some(clip) = speaker.reference_audio.clone() {
+                                let same_clip = reference_audio
+                                    .map(|session| crate::direction::same_recording(std::path::Path::new(session), std::path::Path::new(&clip)))
+                                    .unwrap_or(false);
                                 req_reference = Some(clip);
                                 // The transcript belongs to the clip: without one
                                 // the clone runs in x-vector mode, and the
                                 // session's transcript must never be attached to
-                                // a different recording.
+                                // a recording it does not describe. When the
+                                // character speaks the very clip the session
+                                // carries, that transcript is exactly right and
+                                // stays.
                                 match speaker.transcript.as_ref() {
                                     Some(text) => {
                                         chunk_extra.insert("ref_text".into(), text.clone());
                                     }
+                                    None if same_clip => {}
                                     None => {
                                         chunk_extra.remove("ref_text");
                                         // Without the text of the clip the clone

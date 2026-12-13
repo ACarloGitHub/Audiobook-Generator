@@ -675,6 +675,18 @@ pub fn split_legacy(doc: &DirectionDocument) -> (CastFile, Vec<ChapterMarks>) {
 // Execution: turning marks into segments the engines can speak
 // ---------------------------------------------------------------------------
 
+/// True when two paths point at the same recording, as far as we can tell: the
+/// canonical path when both exist, a plain comparison otherwise.
+///
+/// It matters because the transcript belongs to the recording: the same clip
+/// carries the same text, a different clip does not.
+pub fn same_recording(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => a == b,
+    }
+}
+
 /// A character with its voice already resolved against the archive.
 #[derive(Debug, Clone, Default)]
 pub struct Speaker {
@@ -977,7 +989,14 @@ impl PieceVoice {
     /// instruction and the cursor doses are the character's, so when the piece
     /// has none the session's are removed rather than kept. The transcript goes
     /// with the clip it belongs to.
-    pub fn apply_to(&self, extra: &mut std::collections::HashMap<String, String>) {
+    /// `session_clip` is the recording the run itself carries: when it is the
+    /// same file the piece names, its transcript describes this very clip and
+    /// stays, instead of being dropped as belonging to something else.
+    pub fn apply_to(
+        &self,
+        extra: &mut std::collections::HashMap<String, String>,
+        session_clip: Option<&str>,
+    ) {
         match &self.steer {
             Some(value) => {
                 extra.insert("steer".into(), value.clone());
@@ -994,11 +1013,15 @@ impl PieceVoice {
                 extra.remove("instruct");
             }
         }
-        if self.reference_audio.is_some() {
+        if let Some(clip) = self.reference_audio.as_deref() {
+            let same = session_clip
+                .map(|session| same_recording(Path::new(session), Path::new(clip)))
+                .unwrap_or(false);
             match &self.transcript {
                 Some(value) => {
                     extra.insert("ref_text".into(), value.clone());
                 }
+                None if same => {}
                 None => {
                     extra.remove("ref_text");
                 }
@@ -1770,7 +1793,7 @@ mod tests {
         extra.insert("instruct".into(), "Read calmly".into());
         extra.insert("steer".into(), "{\"pace\":1}".into());
         extra.insert("ref_text".into(), "the session transcript".into());
-        piece.apply_to(&mut extra);
+        piece.apply_to(&mut extra, None);
         assert_eq!(
             extra.get("instruct").map(String::as_str),
             Some("Read this angrily")
@@ -1783,6 +1806,41 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn a_piece_speaking_the_same_clip_keeps_the_session_transcript() {
+        // The character speaks the very recording the session carries, so the
+        // session transcript describes it: dropping it would make the clone less
+        // faithful for no reason.
+        let dir = temp_book("same-clip");
+        let clip = dir.join("voce.wav");
+        std::fs::write(&clip, b"RIFFfake").unwrap();
+        let voice = PieceVoice {
+            voice: None,
+            reference_audio: Some(clip.to_string_lossy().to_string()),
+            transcript: None,
+            steer: None,
+            instruct: None,
+        };
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("ref_text".into(), "il testo della registrazione".into());
+        voice.apply_to(&mut extra, Some(&clip.to_string_lossy()));
+        assert_eq!(
+            extra.get("ref_text").map(String::as_str),
+            Some("il testo della registrazione")
+        );
+        // A different clip must not inherit it.
+        let other = dir.join("altra.wav");
+        std::fs::write(&other, b"RIFFfake").unwrap();
+        let mut extra2 = std::collections::HashMap::new();
+        extra2.insert("ref_text".into(), "il testo della registrazione".into());
+        voice.apply_to(&mut extra2, Some(&other.to_string_lossy()));
+        assert!(
+            extra2.get("ref_text").is_none(),
+            "a different recording must not carry the previous transcript: {extra2:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1817,7 +1875,7 @@ mod tests {
         let piece = piece_voice(&dir, &archive, "Canto I", 0).unwrap();
         let mut extra = std::collections::HashMap::new();
         extra.insert("instruct".into(), "Read with a whisper".into());
-        piece.apply_to(&mut extra);
+        piece.apply_to(&mut extra, None);
         assert!(
             extra.get("instruct").is_none(),
             "a character with no direction must not inherit the narrator's: {extra:?}"

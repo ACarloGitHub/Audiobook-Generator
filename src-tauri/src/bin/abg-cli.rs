@@ -2170,7 +2170,7 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
                 ) {
                     retry_voice = piece.voice.clone();
                     retry_reference = piece.reference_audio.clone();
-                    piece.apply_to(&mut retry_extra);
+                    piece.apply_to(&mut retry_extra, reference.as_deref());
                 }
                 let request = SynthesizeRequest {
                     text: f.text.clone(),
