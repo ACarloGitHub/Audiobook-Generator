@@ -91,13 +91,24 @@ export function renderAgents(): string {
         • <code>get_status</code> — storage folder, GPU devices, installed engines and models.<br/>
         • <code>configure</code> — session settings that persist across calls:
         <code>list_engines</code>, <code>list_voices</code> (with each voice's native language),
-        <code>get_parameters</code> (documented min/max/default per engine), and
-        <code>set</code> (engine, voice, language, reference audio, reference transcript,
-        parameters). When the engine needs the reference transcript and it is missing, the tool
-        says so — the agent should ask you for it.<br/>
+        <code>get_parameters</code> (documented min/max/default per engine, the voice-design controls
+        the engine declares, and a <em>complaint map</em>: which knob to turn when you say a voice is
+        too slow, too old, too high, flat, too dramatic or has the wrong accent — including the
+        rows where the honest answer is "change voice"), and <code>set</code> (engine, voice,
+        language, reference audio, reference transcript, parameters). When the engine needs the
+        reference transcript and it is missing, the tool says so — the agent should ask you for
+        it.<br/>
         • <code>synthesize</code> — text or text file → WAV, using the session as fallback.<br/>
-        • <code>book</code> — <code>load</code> a document (epub, txt, md, docx, json) and
-        <code>chapters</code> to list its chapters.<br/>
+        • <code>cast</code> — <code>set</code> the characters once, <code>add</code> one chapter's
+        quotation-anchored marks at a time, <code>show</code> the coverage, <code>validate</code>
+        everything against the book before generating.<br/>
+        • <code>voice</code> — the reusable voice archive (<code>add</code>, <code>list</code>,
+        <code>show</code>, <code>remove</code>) and <code>audition</code>: 2-4 candidate voices read
+        the same short passage, each sample arrives with duration, characters per second, level and
+        median pitch, and you choose by listening; the verdict is remembered in the archive.<br/>
+        • <code>book</code> — <code>load</code> a document (epub, txt, md, docx, json),
+        <code>chapters</code> to list its chapters, <code>text</code> to page through the text that
+        will actually be spoken, <code>find</code> to count the exact occurrences of a quotation.<br/>
         • <code>generate</code> — <code>start</code> converts the whole book or the chapter titles
         you pass; <code>delete_intermediate_chunks</code> removes chunk folders only when nothing
         failed.<br/>
