@@ -143,6 +143,7 @@ pub fn normalise_to_target(
         }
     }
     let gains = match_gains_to_target(&levels, target_dbfs);
+    let skipped = read.iter().filter(|r| r.is_none()).count();
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut peak_after = f64::NEG_INFINITY;
@@ -167,7 +168,7 @@ pub fn normalise_to_target(
             }
         }
     }
-    if touched == 0 || before.len() < 2 {
+    if touched == 0 && skipped == 0 {
         return Ok(None);
     }
     let spread = |v: &[f64]| {
@@ -180,7 +181,37 @@ pub fn normalise_to_target(
         spread_before_db: round1(spread(&before)),
         spread_after_db: round1(spread(&after)),
         peak_after_dbfs: round1(peak_after),
+        skipped,
     }))
+}
+
+/// Apply the book's level to the blocks of one chapter, reporting through the
+/// generation's progress line.
+///
+/// This is the call every engine's `synthesize_book` makes just before the
+/// merge: the level is a property of the finished file, not of the model, so
+/// nothing here depends on the engine. A levelling problem is logged and never
+/// raised: the audio exists already, and losing a chapter over a gain would be
+/// worse than the drift it fixes.
+pub fn match_chapter_blocks(
+    paths: &[PathBuf],
+    target_dbfs: f64,
+    progress: &mut Option<Box<dyn FnMut(&str) + Send>>,
+) {
+    if paths.len() < 2 {
+        return;
+    }
+    match normalise_to_target(paths, target_dbfs) {
+        Ok(Some(report)) => {
+            if let Some(cb) = progress.as_deref_mut() {
+                cb(&report.to_string());
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!("loudness matching skipped: {e:#}");
+        }
+    }
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
@@ -251,6 +282,10 @@ pub struct LoudnessReport {
     pub spread_before_db: f64,
     pub spread_after_db: f64,
     pub peak_after_dbfs: f64,
+    /// Blocks whose format this module does not touch (not mono 16-bit). They
+    /// are left exactly as the engine wrote them, and said out loud instead of
+    /// disappearing from the count.
+    pub skipped: usize,
 }
 
 impl std::fmt::Display for LoudnessReport {
@@ -259,7 +294,15 @@ impl std::fmt::Display for LoudnessReport {
             f,
             "Loudness: {} blocks matched in {} groups, spread {:.1} dB -> {:.1} dB, peak {:.1} dBFS",
             self.blocks, self.groups, self.spread_before_db, self.spread_after_db, self.peak_after_dbfs
-        )
+        )?;
+        if self.skipped > 0 {
+            write!(
+                f,
+                ", {} block(s) left untouched (not mono 16-bit)",
+                self.skipped
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -332,6 +375,7 @@ pub fn normalise_in_place(paths: &[PathBuf], groups: &[usize]) -> Result<Option<
     if spreads_before.len() < 2 {
         return Ok(None);
     }
+    let skipped = read.iter().filter(|r| r.is_none()).count();
 
     for (index, gain) in gains.iter().enumerate() {
         let factor = 10f64.powf(gain.unwrap_or(0.0) / 20.0);
@@ -373,6 +417,7 @@ pub fn normalise_in_place(paths: &[PathBuf], groups: &[usize]) -> Result<Option<
         spread_before_db: round1(spread(&spreads_before)),
         spread_after_db: round1(spread(&spreads_after)),
         peak_after_dbfs: round1(peak_after),
+        skipped,
     }))
 }
 
@@ -457,6 +502,40 @@ mod tests {
             "peak {} + gain {gain}",
             level.peak_dbfs.unwrap()
         );
+    }
+
+    #[test]
+    fn a_block_that_is_not_mono_16bit_is_left_untouched_and_counted() {
+        let d = dir("stereo");
+        let quiet = wav(&d, "quiet.wav", 2000, 4000);
+        let loud = wav(&d, "loud.wav", 12000, 4000);
+        let stereo = d.join("stereo.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 24_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&stereo, spec).unwrap();
+        for _ in 0..2000 {
+            writer.write_sample(1000i16).unwrap();
+            writer.write_sample(1000i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let before = std::fs::read(&stereo).unwrap();
+
+        let report = normalise_to_target(&[quiet, loud, stereo.clone()], -20.0)
+            .unwrap()
+            .expect("the two mono blocks are measurable");
+        assert_eq!(report.blocks, 2, "{report}");
+        assert_eq!(report.skipped, 1, "{report}");
+        assert!(report.to_string().contains("left untouched"), "{report}");
+        assert_eq!(
+            std::fs::read(&stereo).unwrap(),
+            before,
+            "a block this module cannot read must never be rewritten"
+        );
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

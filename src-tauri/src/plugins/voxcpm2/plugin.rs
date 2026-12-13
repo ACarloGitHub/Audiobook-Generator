@@ -290,6 +290,17 @@ pub fn synthesize_book(
         anyhow::bail!("no chapters left after applying the chapter selection");
     }
     let total_chapters = chapters.len();
+    // The book's level, written once and reused by every engine, so a job resumed
+    // later does not move.
+    let loudness_target =
+        crate::audio_profile::loudness_target_for(output_dir, &plugin.variant_name);
+    // A book with a cast is still read by one voice on this engine: say it rather
+    // than dropping the characters silently.
+    if crate::direction::cast_path(output_dir).exists() {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb("WARN: this book has a cast, but this engine reads with one voice: the characters are ignored");
+        }
+    }
 
     // Reference preflight: VoxCPM2 conditions on the sample (and, in Ultimate
     // mode, on its transcript), so a long clip or a pause-riddled one is
@@ -474,6 +485,14 @@ pub fn synthesize_book(
                 ));
             }
         } else if !wavs.is_empty() {
+            // Level drift between blocks is audible as "the mix changed". A
+            // linear gain per block towards the book's target, peaks kept under
+            // the ceiling, nothing else touched.
+            crate::loudness::match_chapter_blocks(
+                &wavs,
+                loudness_target,
+                &mut progress,
+            );
             let base = crate::utils::sanitize_filename(&chapter.title);
             match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
                 Ok(path) => {

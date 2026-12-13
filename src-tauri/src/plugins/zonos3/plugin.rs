@@ -1159,7 +1159,7 @@ pub fn synthesize_book(
         engine_id: Some(plugin.variant_name.clone()),
         loudness_target_dbfs: condition_values(extra)
             .and_then(|c| c.get("loudness").and_then(|v| v.as_f64()))
-            .unwrap_or(-21.6),
+            .unwrap_or(crate::audio_profile::DEFAULT_LOUDNESS_TARGET_DBFS),
         speaking_rate: Some(frame_budget_for_profile.bytes_per_second),
         frame_rate_hz: Some(frame_budget_for_profile.frame_hz),
         max_tokens_ceiling: Some(frame_budget_for_profile.ceiling),
@@ -1527,18 +1527,8 @@ pub fn synthesize_book(
                 let target = profile
                     .as_ref()
                     .map(|p| p.loudness_target_dbfs)
-                    .unwrap_or(-21.6);
-                match crate::loudness::normalise_to_target(&wavs, target) {
-                    Ok(Some(report)) => {
-                        if let Some(cb) = progress.as_deref_mut() {
-                            cb(&report.to_string());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!("loudness matching skipped for '{}': {e:#}", chapter.title);
-                    }
-                }
+                    .unwrap_or(crate::audio_profile::DEFAULT_LOUDNESS_TARGET_DBFS);
+                crate::loudness::match_chapter_blocks(&wavs, target, &mut progress);
             }
             let base = crate::utils::sanitize_filename(&chapter.title);
             match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {

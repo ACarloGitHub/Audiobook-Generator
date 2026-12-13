@@ -16,6 +16,15 @@ use serde::{Deserialize, Serialize};
 pub const PROFILE_FILE: &str = "audio_profile.json";
 pub const CURRENT_VERSION: u32 = 1;
 
+/// The level every block is matched to when the book has no recorded target
+/// yet, in dBFS measured over speech only.
+///
+/// Measured on 2026-12-08 on an Italian narration paragraph (-21.6 dBFS over
+/// speech, peaks stable). It is a listening level, not a property of an engine,
+/// so the same value serves all five: a book keeps its level even if it is
+/// generated again with another engine.
+pub const DEFAULT_LOUDNESS_TARGET_DBFS: f64 = -21.6;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioProfile {
     pub version: u32,
@@ -66,6 +75,33 @@ pub fn load_or_create(book_dir: &Path, fresh: AudioProfile) -> Result<(AudioProf
     Ok((fresh, true))
 }
 
+/// The level this book is matched to, written and read once per book.
+///
+/// Engines that have no prosody settings of their own still need the one value
+/// that must not drift: a target recorded by an earlier run wins, whichever
+/// engine wrote it, so re-generating a book with another engine does not move
+/// its level.
+pub fn loudness_target_for(book_dir: &Path, engine_id: &str) -> f64 {
+    let fresh = AudioProfile {
+        version: CURRENT_VERSION,
+        engine_id: Some(engine_id.to_string()),
+        loudness_target_dbfs: DEFAULT_LOUDNESS_TARGET_DBFS,
+        speaking_rate: None,
+        frame_rate_hz: None,
+        max_tokens_ceiling: None,
+        conditions: None,
+        seed: None,
+        created_at: Some(crate::recovery::now_stamp()),
+    };
+    match load_or_create(book_dir, fresh) {
+        Ok((profile, _)) => profile.loudness_target_dbfs,
+        Err(e) => {
+            tracing::warn!("cannot read or write the audio profile: {e:#}");
+            DEFAULT_LOUDNESS_TARGET_DBFS
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +140,24 @@ mod tests {
         assert!(!created, "the existing profile must not be overwritten");
         assert_eq!(again.seed.as_deref(), Some("111"));
         assert_eq!(again.loudness_target_dbfs, -20.0);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn the_loudness_target_is_written_once_and_reused_by_another_engine() {
+        let d = dir("target");
+        // First engine to write the book: the documented default is recorded.
+        assert_eq!(
+            loudness_target_for(&d, "Qwen3-TTS-12Hz-0.6B-Base"),
+            DEFAULT_LOUDNESS_TARGET_DBFS
+        );
+        assert!(d.join(PROFILE_FILE).exists());
+
+        // A target recorded by an earlier run wins, whichever engine wrote it.
+        let mut written = profile("x");
+        written.loudness_target_dbfs = -18.0;
+        save(&d, &written).unwrap();
+        assert_eq!(loudness_target_for(&d, "Audio8-TTS-Realistic"), -18.0);
         std::fs::remove_dir_all(&d).ok();
     }
 
