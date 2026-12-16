@@ -1,5 +1,6 @@
 use tauri::{Emitter, Manager};
 
+mod ai_http;
 pub mod audio_check;
 pub mod audio_profile;
 pub mod aurawrite;
@@ -21,6 +22,7 @@ mod model_manager;
 pub mod plugin_manager;
 pub mod plugins;
 pub mod recovery;
+mod secrets;
 pub mod sidecars;
 pub mod utils;
 pub mod voice_archive;
@@ -102,6 +104,9 @@ pub fn run() {
                 pm.catalogue().len()
             );
             app.manage(pm);
+            app.manage(secrets::SecretsState {
+                store: std::sync::Mutex::new(secrets::load_secrets()),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -147,6 +152,11 @@ pub fn run() {
             wizard::get_wizard_steps,
             wizard::is_wizard_done,
             wizard::mark_wizard_done,
+            ai_http::ai_http_request,
+            ai_http::ai_http_cancel,
+            secrets::secrets_set,
+            secrets::secrets_get,
+            secrets::secrets_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
