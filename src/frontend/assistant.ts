@@ -1,11 +1,12 @@
 /**
- * Assistant panel — first brick: connect a model.
+ * Assistant panel — the future chat panel.
  *
- * One card, "Model connection": provider, address, API key (saved in the
- * encrypted store on the Rust side, never shown again), model (typed or picked
- * from the service's list), context window when the service reports it, and a
- * Test button that answers in plain words. The chat window comes later in this
- * same panel.
+ * For now it holds one collapsible block, "Preferences — model connection":
+ * provider, address (optional; empty means the provider's own address), API
+ * key (filled from the encrypted store, masked, saved on change), model (typed
+ * or picked from the service's list), context window when the service reports
+ * it, and a Test button that answers in plain words. The chat will live in this
+ * same panel and the preferences block will start collapsed.
  */
 import { escapeHtml } from "./helpers";
 import {
@@ -59,6 +60,7 @@ interface AssistantView {
   testOutcome: "" | "ok" | "error";
   contextMessage: string;
   keyMessage: string;
+  prefsOpen: boolean;
 }
 
 const view: AssistantView = {
@@ -68,6 +70,7 @@ const view: AssistantView = {
   testOutcome: "",
   contextMessage: "",
   keyMessage: "",
+  prefsOpen: true,
 };
 
 function providerOptions(selected: string): string {
@@ -90,17 +93,23 @@ export function renderAssistant(): string {
   const shownBaseUrl = isManual ? (active?.baseUrl ?? "") : settings.baseUrl;
   const shownModel = isManual ? (active?.model ?? "") : settings.model;
   const defaultBase = isManual ? "" : getProviderBaseUrl(provider, "") || "";
+  const keyNamespace = isManual
+    ? active?.name
+      ? manualSecretName(active.name)
+      : ""
+    : provider;
+  const savedKey = keyNamespace ? getCachedApiKey(keyNamespace) : "";
   const datalistNames = profiles
     .map((p) => `<option value="${escapeHtml(p.name)}"></option>`)
     .join("");
 
   return `
-    <div class="card">
-      <h2>Model connection</h2>
+    <details class="card" id="ai-prefs-details"${view.prefsOpen ? " open" : ""}>
+      <summary style="cursor: pointer; font-weight: 600">Preferences — model connection</summary>
       <p class="field-help">
         Connect an AI model for the Assistant. Use a cloud provider with an API key, or a local
         server (Ollama, LM Studio, or any OpenAI-compatible server) by address and port.
-        Keys are stored encrypted on this computer and are never shown again after saving.
+        Keys are stored encrypted on this computer.
       </p>
 
       <div class="field-row">
@@ -123,7 +132,7 @@ export function renderAssistant(): string {
       </div>
 
       <div class="field-row">
-        <label class="field-label" for="ai-base-url">Address (with port)</label>
+        <label class="field-label" for="ai-base-url">Address (optional)</label>
         <input class="text-input" id="ai-base-url" value="${escapeHtml(shownBaseUrl)}"
           placeholder="${escapeHtml(defaultBase || "http://127.0.0.1:8080/v1")}" />
         <p class="field-help" id="ai-base-url-hint"></p>
@@ -131,9 +140,9 @@ export function renderAssistant(): string {
 
       <div class="field-row">
         <label class="field-label" for="ai-api-key">API key</label>
-        <input class="text-input" id="ai-api-key" type="password" autocomplete="off" placeholder="Type a key to save it" />
+        <input class="text-input" id="ai-api-key" type="password" autocomplete="off"
+          placeholder="Type a key to save it" value="${escapeHtml(savedKey)}" />
         <div class="btn-row">
-          <button class="btn-secondary" id="ai-key-save">Save key</button>
           <button class="btn-secondary" id="ai-key-clear">Clear key</button>
         </div>
         <p class="field-help" id="ai-key-status"></p>
@@ -154,7 +163,7 @@ export function renderAssistant(): string {
         <button class="btn-primary" id="ai-test">Test</button>
       </div>
       <p class="field-help" id="ai-test-result"></p>
-    </div>
+    </details>
   `;
 }
 
@@ -164,6 +173,7 @@ export function attachAssistantListeners(): void {
   const modelEl = document.getElementById("ai-model") as HTMLInputElement | null;
   if (!providerEl || !baseUrlEl || !modelEl) return;
 
+  const detailsEl = document.getElementById("ai-prefs-details") as HTMLDetailsElement | null;
   const manualGroup = document.getElementById("ai-manual-group");
   const manualNameEl = document.getElementById("ai-manual-name") as HTMLInputElement | null;
   const manualTypeEl = document.getElementById("ai-manual-api-type") as HTMLSelectElement | null;
@@ -176,11 +186,14 @@ export function attachAssistantListeners(): void {
   const testResultEl = document.getElementById("ai-test-result");
   const testBtn = document.getElementById("ai-test") as HTMLButtonElement | null;
   const refreshBtn = document.getElementById("ai-model-refresh") as HTMLButtonElement | null;
-  const keySaveBtn = document.getElementById("ai-key-save") as HTMLButtonElement | null;
   const keyClearBtn = document.getElementById("ai-key-clear") as HTMLButtonElement | null;
 
   const currentProvider = (): ProviderId => providerEl.value as ProviderId;
   const isManual = (): boolean => currentProvider() === MANUAL_PROVIDER;
+
+  detailsEl?.addEventListener("toggle", () => {
+    view.prefsOpen = detailsEl.open;
+  });
 
   function currentSettings() {
     return {
@@ -196,6 +209,13 @@ export function attachAssistantListeners(): void {
       return name ? manualSecretName(name) : "";
     }
     return currentProvider();
+  }
+
+  /** Show the saved key of the current provider/profile in the masked field. */
+  function refreshKeyField(): void {
+    if (!keyEl) return;
+    const ns = keyNamespace();
+    keyEl.value = ns ? getCachedApiKey(ns) : "";
   }
 
   function syncManualProfile(): void {
@@ -229,13 +249,15 @@ export function attachAssistantListeners(): void {
     if (!baseUrlHintEl) return;
     if (isManual()) {
       baseUrlHintEl.textContent =
-        "Full address including the port and the version path when the service has one (e.g. http://127.0.0.1:8080/v1).";
+        "Needed for a manual profile: the full address including the port and the version path when the service has one (e.g. http://127.0.0.1:8080/v1).";
       baseUrlEl!.placeholder = "http://127.0.0.1:8080/v1";
       return;
     }
     const def = getProviderBaseUrl(currentProvider(), "") || "";
-    baseUrlHintEl.textContent = def ? `Leave empty for the default: ${def}` : "";
-    baseUrlEl!.placeholder = def;
+    baseUrlHintEl.textContent = def
+      ? `Optional. Leave empty for the provider's own address: ${def}`
+      : "Optional.";
+    baseUrlEl!.placeholder = def || "http://127.0.0.1:8080/v1";
   }
 
   function paintKeyStatus(): void {
@@ -250,7 +272,7 @@ export function attachAssistantListeners(): void {
       return;
     }
     if (hasCachedApiKey(ns)) {
-      keyStatusEl.textContent = "A key is saved (hidden).";
+      keyStatusEl.textContent = "A key is saved.";
       return;
     }
     keyStatusEl.textContent = KEYED_PROVIDERS.includes(currentProvider())
@@ -339,8 +361,8 @@ export function attachAssistantListeners(): void {
     if (manualNow) {
       loadManualProfileIntoFields(getActiveManualProfile()?.name || "");
     } else {
-      // A built-in provider starts from its own defaults; the fields below are
-      // saved per provider as the user types.
+      // A built-in provider starts from its own defaults; the address stays
+      // optional and the field is left empty for the provider's own address.
       baseUrlEl.value = "";
       modelEl.value = PROVIDER_DEFAULT_MODELS[currentProvider()] || "";
     }
@@ -354,6 +376,7 @@ export function attachAssistantListeners(): void {
     paintListMessage();
     paintTest();
     paintBaseUrlHint();
+    refreshKeyField();
     paintKeyStatus();
     persist();
     void refreshContext();
@@ -373,6 +396,7 @@ export function attachAssistantListeners(): void {
     if (name && getManualProfile(name)) loadManualProfileIntoFields(name);
     persist();
     view.keyMessage = "";
+    refreshKeyField();
     paintKeyStatus();
     void refreshContext();
   });
@@ -381,12 +405,13 @@ export function attachAssistantListeners(): void {
     void refreshContext();
   });
 
-  keySaveBtn?.addEventListener("click", () => {
+  // Typing a new key and leaving the field saves it; an empty field never
+  // deletes a stored key (Clear key is the explicit gesture).
+  keyEl?.addEventListener("change", () => {
     void (async () => {
       view.keyMessage = "";
-      const value = keyEl?.value.trim() || "";
+      const value = keyEl.value.trim();
       if (!value) {
-        view.keyMessage = "Type the key first.";
         paintKeyStatus();
         return;
       }
@@ -396,10 +421,13 @@ export function attachAssistantListeners(): void {
         paintKeyStatus();
         return;
       }
+      if (value === getCachedApiKey(ns)) {
+        paintKeyStatus();
+        return;
+      }
       try {
         await saveApiKey(ns, value);
-        if (keyEl) keyEl.value = "";
-        view.keyMessage = "Key saved (hidden).";
+        view.keyMessage = "Key saved.";
       } catch (e) {
         view.keyMessage = `Could not save the key: ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -412,6 +440,7 @@ export function attachAssistantListeners(): void {
       const ns = keyNamespace();
       if (!ns) return;
       await deleteApiKey(ns);
+      if (keyEl) keyEl.value = "";
       view.keyMessage = "Key removed.";
       paintKeyStatus();
     })();
@@ -477,6 +506,9 @@ export function attachAssistantListeners(): void {
   });
 
   void preloadApiKeys().then(() => {
+    // Fill the masked key field once the encrypted store has been read, unless
+    // the person is already typing in it.
+    if (keyEl && document.activeElement !== keyEl) refreshKeyField();
     paintKeyStatus();
     void refreshContext();
   });
