@@ -526,6 +526,7 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
             let device = args.get("device").and_then(|v| v.as_str()).map(String::from);
             Ok(ctx_report(pm, &engines, device).await)
         }
+        "guide" => Ok(AGENT_GUIDE.to_string()),
         "describe" => {
             let engine = args .get("engine") .and_then(|v| v.as_str()) .context("missing 'engine'")?;
             let session = session_load();
@@ -796,6 +797,18 @@ async fn tool_voice(args: &serde_json::Value) -> Result<String> {
                 "ok": removed.is_some(),
                 "removed": id,
                 "note": if removed.is_some() { "the voice and its own clip were deleted" } else { "no voice with that id" },
+            }))?)
+        }
+        // One row of the user's personal quality register: written after the user
+        // has listened to something, never on the app's own behalf.
+        "note" => {
+            let row = quality_note_row(args)?;
+            let entry = audiobook_generator_lib::plugin_manager::append_quality_note(row)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "file": audiobook_generator_lib::plugin_manager::quality_notes_path().to_string_lossy().to_string(),
+                "entry": entry,
             }))?)
         }
         other => bail!("unknown voice action '{other}'"),
@@ -2441,6 +2454,91 @@ fn complaint_map_block(_engine: &str, _voice_design: &serde_json::Value) -> serd
     })
 }
 
+/// The user's own verdicts on voices, engines and languages. Empty until the user
+/// has listened to something; written only with `voice action=note`.
+fn quality_notes_block_at(path: &std::path::Path) -> serde_json::Value {
+    let notes = audiobook_generator_lib::plugin_manager::load_quality_notes_at(path);
+    let entries = notes .get("entries") .and_then(|e| e.as_array()) .cloned() .unwrap_or_default();
+    serde_json::json!({
+        "file": path.to_string_lossy().to_string(),
+        "entries": entries,
+        "note": "The user's own verdicts on voices, engines and languages; written only with voice action=note."
+    })
+}
+
+fn quality_notes_block() -> serde_json::Value {
+    quality_notes_block_at(&audiobook_generator_lib::plugin_manager::quality_notes_path())
+}
+
+/// Validate and build one row of the personal quality register from the tool
+/// arguments. The engine must be one this app ships; the verdict is the user's.
+fn quality_note_row(args: &serde_json::Value) -> Result<serde_json::Value> {
+    let engine = args .get("engine") .and_then(|v| v.as_str()) .map(str::trim) .filter(|e| !e.is_empty()) .context("missing 'engine': name the engine the verdict is about")?;
+    if audiobook_generator_lib::plugin_manager::engine_key(engine).is_none() {
+        bail!("unknown engine '{engine}': name one of the engines this app ships");
+    }
+    let voice = args .get("voice") .and_then(|v| v.as_str()) .map(str::trim) .filter(|v| !v.is_empty());
+    let voice_ref = args .get("voice_ref") .and_then(|v| v.as_str()) .map(str::trim) .filter(|v| !v.is_empty());
+    if voice.is_none() && voice_ref.is_none() {
+        bail!("missing voice: give 'voice' (a preset voice id) or 'voice_ref' (an archive id)");
+    }
+    let verdict = args .get("verdict") .and_then(|v| v.as_str()) .map(str::trim) .filter(|v| !v.is_empty()) .context("missing 'verdict': write what the user said, in their own words")?;
+    let rating = match args.get("rating") {
+        Some(value) => {
+            let value = value .as_i64() .context("'rating' must be an integer from 1 to 5")?;
+            if !(1..=5).contains(&value) {
+                bail!("'rating' must be from 1 to 5, not {value}");
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    let mut row = serde_json::Map::new();
+    row.insert("engine".to_string(), serde_json::json!(engine));
+    if let Some(voice) = voice {
+        row.insert("voice".to_string(), serde_json::json!(voice));
+    }
+    if let Some(voice_ref) = voice_ref {
+        row.insert("voice_ref".to_string(), serde_json::json!(voice_ref));
+    }
+    if let Some(language) = args .get("language") .and_then(|v| v.as_str()) .map(str::trim) .filter(|l| !l.is_empty()) {
+        row.insert("language".to_string(), serde_json::json!(language));
+    }
+    if let Some(params) = args.get("params").filter(|p| !p.is_null()) {
+        row.insert("params".to_string(), params.clone());
+    }
+    row.insert("verdict".to_string(), serde_json::json!(verdict));
+    if let Some(rating) = rating {
+        row.insert("rating".to_string(), serde_json::json!(rating));
+    }
+    Ok(serde_json::Value::Object(row))
+}
+
+/// The fixed guide handed to an agent when it connects (`initialize.instructions`)
+/// and returned again by `configure action=guide`. It carries the question flow and
+/// the work order; the engine data lives in the registry, not here.
+const AGENT_GUIDE: &str = r#"AUDIOBOOK GENERATOR - HOW TO WORK
+
+You drive a local text-to-speech app that turns a book into an audiobook: one voice, or a cast of characters. The app knows its engines; you do not guess. `configure action=describe` prints the whole sheet of one engine (variants, modes and what each requires, parameters with ranges). `configure action=get_parameters` returns the data you act on.
+
+ASK THE USER FIRST, ONE QUESTION AT A TIME, before choosing anything:
+1. Which language is the book in? (Confirm the one the app found, if it found one.)
+2. One voice for the whole book, or a cast of characters?
+3. Voice: one already available (the voice archive, or a recording the user has - a recording needs its exact transcript), or should you propose candidates to listen to?
+4. For a proposal, what matters most: male or female, age, tone, accent?
+Never pin a voice nobody has heard: offer 2-4 candidates with `voice action=audition` and let the user's ear decide. The numbers narrow the field; they do not choose.
+
+CHOOSE THE ENGINE BY THE SHEET: pick the variant and the mode the job needs, satisfy the active mode's requirements first (a mode with something missing is refused before the GPU starts), then set the parameters you need. The engine's languages and mode requirements decide what is possible; the user's language and taste decide what is right.
+
+RECORD WHAT THE USER HEARS: after any listening, write one row with `voice action=note` (engine, voice or archive id, language, parameters, the user's words, rating 1-5 if given). Read the `quality_notes` block of get_parameters before proposing: it is this user's taste, the only part no datasheet can give you. For a complaint (too slow, too old, flat, wrong accent) read `complaint_map`.
+
+WORK ORDER FOR A BOOK WITH A CAST:
+1. `book action=load`, then `book action=chapters`; read chapter by chapter with `book action=text` (paged) - never the whole book at once.
+2. Write the cast once: `cast action=set`. Verify every quotation with `book action=find` before anchoring a mark to it.
+3. Chapter by chapter: `cast action=add`, then `cast action=validate`; fix what it reports before generating.
+4. Direction is written in the chosen engine's own language: ZONOS3-Mini `controls`/`accents`, Qwen3-TTS and VoxCPM2 `instruct` (descriptions in English), Audio8 and OuteTTS none. If the engine ignores a direction, say so.
+5. `generate action=start`, then poll `generate action=status`. Read the verdict: if chapters are missing, tell the user which and why, ask whether to retry, then `recover action=retry` and `recover action=merge`."#;
+
 async fn voice_design_block(engine: &str, device: Option<String>) -> serde_json::Value {
     if !engine.starts_with("ZONOS3") {
         return serde_json::json!({
@@ -2577,6 +2675,7 @@ async fn parameters_payload(
     let conditions = audiobook_generator_lib::plugin_manager::condition_defaults(engine);
     let voice_design = voice_design_block(engine, device).await;
     let complaint_map = complaint_map_block(engine, &voice_design);
+    let quality_notes = quality_notes_block();
     let voice_forge = voice_forge_block(engine);
     let full = detail == "full";
     let recommended = d.chunk_max_chars as usize;
@@ -2601,6 +2700,7 @@ async fn parameters_payload(
         "conditions": conditions,
         "voice_design": if full { voice_design.clone() } else { compact_voice_design(&voice_design) },
         "complaint_map": compact_complaint_map(&complaint_map),
+        "quality_notes": quality_notes,
         "voice_forge": compact_voice_forge(&voice_forge),
         "how_to_set": "ORDER: (1) configure action=list_engines and choose the variant on its declared size and quantisation; (2) set with the engine id; (3) read 'modes' and satisfy the ACTIVE mode's requirements first; (4) set only the parameters you need, params as an object of name -> value, voice-design doses in params.steer as a JSON object of cursor id -> number; (5) synthesize or generate. Read 'in_force' for what is in effect and where each value comes from. 'complaint_map' is the user's own file, empty until it is filled with that user's remarks. 'voice_forge' holds measured dose effects. detail=full adds the prose; `configure action=describe` prints the whole sheet of one engine.",
     })
@@ -2724,11 +2824,11 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "configure",
-            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set, describe, ctx. WORK IN THIS ORDER, or you will set a parameter the mode ignores: (1) list_engines and choose the VARIANT deliberately — get_parameters returns a 'variants' block with the installed ones, their weight in memory and which is recommended for narration; never take the first entry of a list; (2) set with the engine id; (3) read 'modes': each engine declares the voice modes it has (Qwen3-TTS Base / Custom Voice / Voice Design; VoxCPM2 Voice Design / Controllable Cloning / Ultimate Cloning; Audio8 Voice Clone; OuteTTS speaker profile; ZONOS3-Mini reference embedding), with what each one requires, which are optional, and in which language a description must be written — VoxCPM2 and Qwen3-TTS Voice Design descriptions go in ENGLISH. The active mode is marked; satisfy its requirements first, because a mode chosen with something missing is refused before the engine starts, with the missing piece named; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the cursors the engine declares with id, label, group, range and safe range: read it before shaping a voice. A 'complaint_map' has one row per thing a listener complains about (too slow, too old, too high, flat, too dramatic, wrong accent): read it when the user complains instead of guessing a knob, and honour its 'available' flag. get_parameters is COMPACT by default: it carries what you act on. Ask detail=full only when you need the prose (the measured effect of every dose, the whole forge table, why a knob is unavailable). action=describe prints the whole sheet of one engine as readable text, one call, no engine started. action=ctx prints what every tool response costs in characters and estimated tokens. Unknown parameter names and out-of-range values are rejected with the accepted range.",
+            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set, describe, ctx, guide. WORK IN THIS ORDER, or you will set a parameter the mode ignores: (1) list_engines and choose the VARIANT deliberately — get_parameters returns a 'variants' block with the installed ones and their weight; never take the first entry of a list; (2) set with the engine id; (3) read 'modes': each engine declares the voice modes it has, with what each one requires, which are optional, and in which language a description must be written — VoxCPM2 and Qwen3-TTS Voice Design descriptions go in ENGLISH. The active mode is marked; satisfy its requirements first, because a mode chosen with something missing is refused before the engine starts, with the missing piece named; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the cursors the engine declares with id, label, group, range and safe range: read it before shaping a voice. 'complaint_map' is the user's own file of complaints and what was changed: read it when the user complains instead of guessing a knob. 'quality_notes' is the user's own verdicts on voices, engines and languages: read it before proposing a voice; written only with voice action=note. get_parameters is COMPACT by default: it carries what you act on. Ask detail=full only when you need the prose (the measured effect of every dose, the whole forge table). action=describe prints the whole sheet of one engine as readable text, one call, no engine started. action=ctx prints what every tool response costs in characters and estimated tokens. action=guide prints the agent guide again. Unknown parameter names and out-of-range values are rejected with the accepted range.",
                 "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list_engines", "list_voices", "get_parameters", "set", "describe", "ctx"] },
+                    "action": { "type": "string", "enum": ["list_engines", "list_voices", "get_parameters", "set", "describe", "ctx", "guide"] },
                     "detail": { "type": "string", "enum": ["compact", "full"], "description": "get_parameters: compact (default) is what you act on, full adds the measured prose" },
                     "engine": { "type": "string", "description": "Engine id (see list_engines)" },
                     "voice": { "type": "string", "description": "Preset voice id (see list_voices)" },
@@ -2744,7 +2844,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional: without it the book is read by one voice. All five engines execute it, each in its own terms — ZONOS3-Mini a preset voice or a clip; Qwen3-TTS Base a clip plus its transcript from the voice archive, Custom Voice a preset plus an instruction, Voice Design a description; Audio8 a clip AND its exact transcript (a bare path is refused); VoxCPM2 a clip (cloning) or a description (Voice Design), never a preset; OuteTTS the name of a speaker profile on disk. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 an 'instruct' (VoxCPM2 descriptions in English), Audio8 and OuteTTS none. set writes the cast once; add writes the marks of ONE chapter; show summarises; validate checks cast ids, archive references, chapters, quotations with their real occurrence counts and the direction, all at once, without starting a GPU engine. Before pinning a voice you have not heard, offer an audition. Read 'configure action=describe' for the engine's modes and requirements first. WORKFLOW: book action=text, then set, then add chapter by chapter.",
+            "description": "Who speaks, and how. Optional: without it the book is read by one voice. All five engines execute it, each in its own terms: read 'configure action=describe' for the voice modes the engine has and what each one requires. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 an 'instruct' (VoxCPM2 descriptions in English), Audio8 and OuteTTS none. set writes the cast once; add writes the marks of ONE chapter; show summarises; validate checks cast ids, archive references, chapters, quotations with their real occurrence counts and the direction, all at once, without starting a GPU engine. Before pinning a voice you have not heard, offer an audition. WORKFLOW: book action=text, then set, then add chapter by chapter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2761,17 +2861,20 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "voice",
-            "description": "The voice archive, the audition round, and how a reference voice is built. A cloned voice needs the TEXT of its recording: with it the clone imitates the delivery, without it only the timbre. BUILDING A REFERENCE VOICE IS YOUR JOB: ask a voice the app already has and that needs no reference to read 20-40 words you wrote, take that audio as the clip and the exact text as its transcript, and register both with add — the pair then works for every cloning engine, including one different from the engine that spoke it. Offer this BEFORE asking the user for a recording; a recording they supply still wins. Actions: add (name, engine, voice or reference_audio, description, tags — the description is where the user's judgement goes), list, show, remove, audition. AUDITION decides casting with the user: the same passage (100-600 characters) spoken by 2-4 candidates in one engine start, with duration, characters per second, speech level, median pitch and the file to play. The measures narrow the choice, the ear decides, and this tool never records a verdict: write the user's words with add.",
+            "description": "The voice archive, the audition round, the personal quality register and how a reference voice is built. A cloned voice needs the TEXT of its recording: with it the clone imitates the delivery, without it only the timbre. BUILDING A REFERENCE VOICE IS YOUR JOB: have a voice that needs no reference read 20-40 words you wrote, take that audio as the clip and the exact text as its transcript, register both with add — the pair works for every cloning engine. Offer this BEFORE asking the user for a recording; one they supply still wins. Actions: add (name, engine, voice or reference_audio, description, tags — the description is where the user's judgement goes), list, show, remove, audition, note. NOTE writes one row to the user's personal quality register (quality_notes.json in the app data folder, never shipped): engine, voice or voice_ref, language, optional params, verdict in the user's words, optional rating 1-5. AUDITION decides casting with the user: the same passage (100-600 characters) spoken by 2-4 candidates in one engine start, with duration, rate, level, median pitch and the file to play. The measures narrow the choice, the ear decides; neither audition nor note writes anything on its own — you decide what to record.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["add", "list", "show", "remove", "audition"] },
+                    "action": { "type": "string", "enum": ["add", "list", "show", "remove", "audition", "note"] },
                     "id": { "type": "string", "description": "show, remove: the archive id" },
                     "name": { "type": "string", "description": "add: display name" },
                     "description": { "type": "string", "description": "add: what the voice suits, in words (the casting verdict goes here)" },
                     "engine": { "type": "string", "description": "add, audition: engine id (audition falls back to the configured session)" },
                     "language": { "type": "string", "description": "add, audition: language of the voice or of the passage" },
-                    "voice": { "type": "string", "description": "add: preset voice id of that engine" },
+                    "voice": { "type": "string", "description": "add: preset voice id of that engine; note: the preset voice the verdict is about" },
+                    "voice_ref": { "type": "string", "description": "note: archive id the verdict is about (instead of 'voice')" },
+                    "verdict": { "type": "string", "description": "note: what the user said about it, in their own words" },
+                    "rating": { "type": "integer", "description": "note: optional score from 1 to 5" },
                     "reference_audio": { "type": "string", "description": "add: path to the reference WAV to copy into the archive" },
                     "transcript": { "type": "string", "description": "add: transcript TEXT of the reference audio" },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "add: short labels for list/filter" },
@@ -2780,7 +2883,7 @@ fn mcp_tools() -> serde_json::Value {
                     "text_file": { "type": "string", "description": "audition: a UTF-8 file holding the passage" },
                     "candidates": { "type": "array", "description": "audition: 2-4 candidates; each is a preset voice id, or an object with voice, voice_ref (archive id) or reference_audio" },
                     "dir": { "type": "string", "description": "audition: book folder that receives cast/auditions/ (defaults to the session output folder)" },
-                    "params": { "type": "object", "description": "audition: engine parameters applied to every candidate, validated like configure set" }
+                    "params": { "type": "object", "description": "audition, note: engine parameters involved, validated like configure set" }
                 },
                 "required": ["action"]
             }
@@ -2855,6 +2958,17 @@ fn mcp_tools() -> serde_json::Value {
     ])
 }
 
+/// What `initialize` answers: the guide travels with it so an agent sees the work
+/// order and the question flow before it calls anything.
+fn mcp_initialize_result() -> serde_json::Value {
+    serde_json::json!({
+        "protocolVersion": "",
+        "capabilities": { "tools": {} },
+        "serverInfo": { "name": "audiobook-generator", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": AGENT_GUIDE,
+    })
+}
+
 async fn mcp_handle(
     pm: &PluginManager,
     req: &serde_json::Value,
@@ -2862,11 +2976,7 @@ async fn mcp_handle(
     let method = req.get("method").and_then(|m| m.as_str())?;
     let id = req.get("id").cloned();
     let result: Result<serde_json::Value> = match method {
-        "initialize" => Ok(serde_json::json!({
-            "protocolVersion": "",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "audiobook-generator", "version": env!("CARGO_PKG_VERSION") }
-        })),
+        "initialize" => Ok(mcp_initialize_result()),
         "ping" => Ok(serde_json::json!({})),
         "tools/list" => Ok(serde_json::json!({ "tools": mcp_tools() })),
         "tools/call" => {
@@ -3336,12 +3446,13 @@ mod tests {
         let tools = mcp_tools();
         let voice = tools .as_array() .expect("tool list") .iter() .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("voice")) .expect("the voice tool must be listed");
         let actions: Vec<&str> = voice["inputSchema"]["properties"]["action"]["enum"] .as_array() .expect("action enum") .iter() .filter_map(|a| a.as_str()) .collect();
-        for action in ["add", "list", "show", "remove", "audition"] {
+        for action in ["add", "list", "show", "remove", "audition", "note"] {
             assert!(actions.contains(&action), "missing action {action}: {actions:?}");
         }
         let description = voice["description"].as_str().unwrap_or_default();
         assert!(
-            description.contains("ear decides") && description.contains("never records a verdict"),
+            description.contains("ear decides")
+                && description.contains("neither audition nor note writes anything on its own"),
             "the description must carry the casting rule: {description}" );
         // Building a reference voice is a competence, not a footnote: an agent
         // that loses it starts asking the user for a recording the app can make
@@ -3361,8 +3472,8 @@ mod tests {
         let cast_description = cast["description"].as_str().unwrap_or_default();
         for phrase in [
             "All five engines execute it",
-            "Audio8 a clip AND its exact transcript",
-            "OuteTTS the name of a speaker profile on disk",
+            "configure action=describe",
+            "ZONOS3-Mini 'controls'/'accents'",
         ] {
             assert!(
                 cast_description.contains(phrase),
@@ -3629,6 +3740,89 @@ mod tests {
         let on_disk: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["version"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn the_guide_is_handed_to_an_agent_on_connect() {
+        let init = mcp_initialize_result();
+        let guide = init["instructions"].as_str().expect("initialize carries the guide");
+        assert_eq!(guide, AGENT_GUIDE);
+        assert!(
+            guide.chars().count() <= 2_800,
+            "the guide is {} characters: keep it short", guide.chars().count() );
+        for phrase in [
+            "ASK THE USER FIRST",
+            "CHOOSE THE ENGINE BY THE SHEET",
+            "voice action=audition",
+            "voice action=note",
+            "cast action=set",
+            "generate action=start",
+        ] {
+            assert!(guide.contains(phrase), "the guide must carry '{phrase}'");
+        }
+    }
+
+    #[test]
+    fn a_quality_note_is_written_only_when_it_is_complete() {
+        let dir = std::env::temp_dir()
+            .join(format!("abg_quality_notes_test_{}", std::process::id()));
+        let path = dir.join("quality_notes.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Starts empty, created at first use, outside the repository.
+        let empty = quality_notes_block_at(&path);
+        assert_eq!(empty["entries"], serde_json::json!([]), "starts empty: {empty:?}");
+        assert!(path.exists(), "the register file is created at first use");
+
+        let row = quality_note_row(&serde_json::json!({
+            "engine": "ZONOS3-Mini",
+            "voice": "Ginevra_it_F_1",
+            "language": "it",
+            "params": { "steer": { "pace": -1 } },
+            "verdict": "calda ma un po' lenta",
+            "rating": 4
+        }))
+        .expect("a complete row is accepted");
+        audiobook_generator_lib::plugin_manager::append_quality_note_at(&path, row)
+            .expect("append");
+        let block = quality_notes_block_at(&path);
+        assert_eq!(block["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(block["entries"][0]["verdict"], serde_json::json!("calda ma un po' lenta"));
+
+        // An archive id is enough on its own, and the rating stays optional.
+        let row = quality_note_row(&serde_json::json!({
+            "engine": "VoxCPM2 Q8_0",
+            "voice_ref": "nonno-solenne",
+            "verdict": "tono giusto, pause perse"
+        }))
+        .expect("archive id alone is enough");
+        assert_eq!(row["voice_ref"], serde_json::json!("nonno-solenne"));
+
+        // Refusals say what is wrong.
+        let err = quality_note_row(&serde_json::json!({
+            "engine": "Kokoro", "voice": "x", "verdict": "ok"
+        }))
+        .unwrap_err();
+        assert!(format!("{err}").contains("unknown engine"), "{err}");
+        for bad in [0, 6] {
+            let err = quality_note_row(&serde_json::json!({
+                "engine": "ZONOS3-Mini", "voice": "x", "verdict": "ok", "rating": bad
+            }))
+            .unwrap_err();
+            assert!(format!("{err}").contains("1 to 5"), "{err}");
+        }
+        let err = quality_note_row(&serde_json::json!({
+            "engine": "ZONOS3-Mini", "verdict": "ok"
+        }))
+        .unwrap_err();
+        assert!(format!("{err}").contains("voice"), "{err}");
+        let err = quality_note_row(&serde_json::json!({
+            "engine": "ZONOS3-Mini", "voice": "x"
+        }))
+        .unwrap_err();
+        assert!(format!("{err}").contains("verdict"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

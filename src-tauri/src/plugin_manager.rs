@@ -1114,3 +1114,56 @@ pub fn load_complaint_map() -> serde_json::Value {
         serde_json::to_string_pretty(&empty).unwrap_or_else(|_| "{}".to_string()), );
     empty
 }
+
+/// The user's own record of what they heard: one row per verdict they gave about a
+/// voice, an engine or a language. Written only by the agent that works with them,
+/// after they have listened. Never ships with the app: taste is not model data.
+pub fn quality_notes_path() -> PathBuf {
+    crate::config::paths::app_data_dir().join("quality_notes.json")
+}
+
+pub fn load_quality_notes() -> serde_json::Value {
+    load_quality_notes_at(&quality_notes_path())
+}
+
+/// Same as `load_quality_notes` but on an explicit path, so tests work in a
+/// temporary folder instead of the user's own register.
+pub fn load_quality_notes_at(path: &std::path::Path) -> serde_json::Value {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            return value;
+        }
+    }
+    let empty = serde_json::json!({"version": 1, "entries": []});
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        path,
+        serde_json::to_string_pretty(&empty).unwrap_or_else(|_| "{}".to_string()), );
+    empty
+}
+
+/// Append one row to the personal quality register and give it back. The engine
+/// name is validated by the caller, which owns the list of engines.
+pub fn append_quality_note_at(
+    path: &std::path::Path,
+    entry: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut notes = load_quality_notes_at(path);
+    let entries = notes
+        .get_mut("entries")
+        .and_then(|e| e.as_array_mut())
+        .ok_or_else(|| format!("{} is not a quality register (no entries array)", path.display()))?;
+    entries.push(entry.clone());
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(entry)
+}
+
+pub fn append_quality_note(entry: serde_json::Value) -> Result<serde_json::Value, String> {
+    append_quality_note_at(&quality_notes_path(), entry)
+}
