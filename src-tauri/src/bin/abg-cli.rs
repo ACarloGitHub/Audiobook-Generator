@@ -1087,7 +1087,7 @@ async fn run_audition(args: &serde_json::Value) -> Result<String> {
         "candidates": rows,
         "errors": errors,
         "warnings": warnings,
-        "next_step": "Play these files for the user and let them choose: the measures narrow the choice, the ear decides. Record the verdict with voice action=add (name, engine, voice or reference_audio, and description = what the user said about the voice); this command never writes a verdict into the archive.",
+        "next_step": "Play these files for the user and let them choose: the measures narrow the choice, the ear decides. Record the verdict with voice action=note (the user's personal quality register); when the chosen voice must stay in the archive, add it with voice action=add and put the user's words in the description. This command never writes a verdict on its own.",
     }))?)
 }
 
