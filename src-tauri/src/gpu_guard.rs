@@ -4,7 +4,7 @@
 //! unified memory (Apple Silicon, AMD AI Max+, etc.). CPU-only machines
 //! are not supported: when no GPU backend is visible to ggml, synthesis
 //! must fail with a clear error instead of silently falling back to CPU
-//! (Carlo's rule, 2026-07-22).
+//! (project rule).
 //!
 //! All engines run on the same ggml backends as the bundled llama-server,
 //! so probing `llama-server --list-devices` covers every engine and every
@@ -40,7 +40,7 @@ pub fn ensure_gpu() -> Result<()> {
 /// while an engine is loaded). Used by the VRAM bar in the UI.
 pub fn gpu_devices() -> Result<Vec<GpuDevice>> {
     // On Windows the ggml probe reports the static WDDM budget, which never
-    // moves (Carlo's bug, 2026-07-22). Performance counters give the real,
+    // moves (an observed bug). Performance counters give the real,
     // Task-Manager-like usage; fall back to the probe if they fail.
     #[cfg(windows)]
     if let Some(devs) = windows_counters_devices() {

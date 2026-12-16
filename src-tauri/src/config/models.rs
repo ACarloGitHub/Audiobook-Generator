@@ -122,7 +122,7 @@ pub fn tts_model_config() -> HashMap<&'static str, TtsModelConfig> {
                 "Ultimate Cloning".into(),
             ]),
             note: Some("VoxCPM2 2B: Voice Design, Controllable Cloning and Ultimate Cloning, 30 languages, 48kHz output.".into()),
-            // Verified 2026-07-19 via voxcpm2-cli tests: the stop predictor
+            // Verified via voxcpm2-cli tests: the stop predictor
             // misfires on chunks above ~450 chars (early stop mid-text, all
             // seeds, all voice modes). Chunks of ~400 chars complete reliably.
             char_limit_recommended: Some(400),
@@ -144,7 +144,7 @@ pub fn tts_model_config() -> HashMap<&'static str, TtsModelConfig> {
             mode: Some("Voice Clone".into()),
             supported_modes: Some(vec!["Voice Clone".into()]),
             note: Some("Audio8-TTS-Realistic 0.6B: voice cloning from a reference recording plus its exact transcript. 23 languages, 44.1 kHz.".into()),
-            // Measured 2026-11-01 with audiocpp_cli on CUDA: 300 chars per call
+            // Measured with audiocpp_cli on CUDA: 300 chars per call
             // is stable, 400 is the ceiling, and the runtime's own splitter
             // loses text, so the plugin sends one block and disables it.
             char_limit_recommended: Some(400),
@@ -187,10 +187,10 @@ pub fn tts_model_config() -> HashMap<&'static str, TtsModelConfig> {
             note: Some(
                 "Zyphra ZONOS3-Mini: 44 languages, zero-shot voice cloning from a 5-60 s reference, 44.1 kHz \
                  output. Zyphra declares no character limit: the official budget is 2000 frames (~133 s of \
-                 audio) per request, measured 2026-12-02."
+                 audio) per request, measured."
                     .into(),
             ),
-            // Measured 2026-12-02 on CUDA against the official 2000-frame budget:
+            // Measured on CUDA against the official 2000-frame budget:
             // 1759 characters completed (116.5 s of audio), 2639 were truncated at
             // 132.7 s. 1200 leaves room for slower narration; 2000 is the ceiling
             // derived from the official frame budget.
@@ -225,7 +225,7 @@ pub fn model_assets() -> std::collections::HashMap<String, Vec<ModelAsset>> {
 
     // Qwen3-TTS — all variants download from Serveurperso/Qwen3-TTS-GGUF.
     // The tokenizer is shared across all variants.
-    // Source: engine_registry.json (verified 2026-06-30)
+    // Source: engine_registry.json (verified)
     let qwen_variants: &[(&str, &str)] = &[
         ("Qwen3-TTS-12Hz-0.6B-Base", "qwen3tts/Qwen3-TTS-12Hz-0.6B-Base"),
         ("Qwen3-TTS-12Hz-0.6B-CustomVoice", "qwen3tts/Qwen3-TTS-12Hz-0.6B-CustomVoice"),

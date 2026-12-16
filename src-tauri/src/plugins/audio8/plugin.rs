@@ -5,7 +5,7 @@
 //! Python). Voice cloning is the only usable mode for a book: without a
 //! reference recording the model invents a new voice on every call.
 //!
-//! Two engine behaviours are handled explicitly here (measured 2026-11-01):
+//! Two engine behaviours are handled explicitly here ():
 //!
 //! * a reference recording **must** come with its exact transcript, otherwise
 //!   the runtime refuses to start;
@@ -65,12 +65,10 @@ impl Audio8Plugin {
     /// There is no silent fallback to another quant: if the chosen file is
     /// missing the user must download it from the Models panel.
     fn resolve_gguf(&self) -> Result<PathBuf> {
-        let file = crate::plugin_manager::audio8_quant_for_engine(&self.variant_name)
-            .ok_or_else(|| {
+        let file = crate::plugin_manager::audio8_quant_for_engine(&self.variant_name) .ok_or_else(|| {
                 anyhow::anyhow!(
                     "unknown Audio8 engine id '{}'. Expected e.g. 'Audio8-TTS-Realistic Q8_0'.",
-                    self.variant_name
-                )
+                    self.variant_name )
             })?;
         let p = self.paths.models_dir.join(&file.filename);
         if p.exists() {
@@ -79,8 +77,7 @@ impl Audio8Plugin {
         anyhow::bail!(
             "{} is not downloaded (missing {}). Download it from the Models panel.",
             self.variant_name,
-            p.display()
-        );
+            p.display() );
     }
 
     fn find_binary() -> Result<PathBuf> {
@@ -94,22 +91,18 @@ impl Audio8Plugin {
         }
         anyhow::bail!(
             "audiocpp_cli binary not found. It ships inside the installer; reinstall the app or, \
-             for development, place it in resources/audio8/."
-        )
+             for development, place it in resources/audio8/." )
     }
 
     fn binary_dir() -> Result<PathBuf> {
-        Ok(Self::find_binary()?
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("cannot get parent of audiocpp_cli binary"))?
-            .to_path_buf())
+        Ok(Self::find_binary()? .parent() .ok_or_else(|| anyhow::anyhow!("cannot get parent of audiocpp_cli binary"))? .to_path_buf())
     }
 
     fn cuda_shared_dir() -> Option<PathBuf> {
         crate::sidecars::sidecar_dir("cuda-shared")
     }
 
-    // NOTE (2026-11-01): the text is passed as-is. audiocpp_cli is built with
+    // NOTE: the text is passed as-is. audiocpp_cli is built with
     // /utf-8 and receives the command line as UTF-8, unlike voxcpm2-cli which
     // needs the CP1252 round-trip trick: applying that trick here doubled the
     // audio length on an accented sentence (1.9 s vs 4.8 s for the same text),
@@ -118,32 +111,19 @@ impl Audio8Plugin {
         &self,
         gguf: &Path,
         request: &SynthesizeRequest,
-        output_path: &Path,
-    ) -> Result<std::process::Command> {
+        output_path: &Path, ) -> Result<std::process::Command> {
         let binary = Self::find_binary()?;
         // GPU-only rule: refuse to run when no GPU backend is visible.
         crate::gpu_guard::ensure_gpu()?;
 
-        let ref_wav = request
-            .reference_audio
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
+        let ref_wav = request .reference_audio .as_deref() .map(str::trim) .filter(|s| !s.is_empty()) .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Audio8 needs a reference recording: pick a voice sample in Configuration."
-                )
+                    "Audio8 needs a reference recording: pick a voice sample in Configuration." )
             })?;
-        let ref_text = request
-            .extra
-            .get("ref_text")
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
+        let ref_text = request .extra .get("ref_text") .map(|s| s.trim()) .filter(|s| !s.is_empty()) .ok_or_else(|| {
                 anyhow::anyhow!(
                     "Audio8 needs the transcript of the reference recording: type the exact words \
-                     spoken in the sample."
-                )
+                     spoken in the sample." )
             })?;
 
         let mut cmd = std::process::Command::new(&binary);
@@ -175,8 +155,7 @@ impl Audio8Plugin {
         // The runtime has its own splitter and loses text at its seams, so the
         // chunk we send is exactly one block for it.
         let chunk_chars = request.text.chars().count().max(1);
-        cmd.arg("--request-option")
-            .arg(format!("text_chunk_size={chunk_chars}"));
+        cmd.arg("--request-option") .arg(format!("text_chunk_size={chunk_chars}"));
 
         for (key, flag) in [
             ("temperature", "temperature"),
@@ -203,18 +182,11 @@ impl Audio8Plugin {
 }
 
 fn run_command(mut cmd: std::process::Command, context: &str) -> Result<String> {
-    let output = cmd
-        .output()
-        .with_context(|| format!("failed to spawn audiocpp_cli for {context}"))?;
+    let output = cmd .output() .with_context(|| format!("failed to spawn audiocpp_cli for {context}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() {
-        let last = stderr
-            .lines()
-            .chain(stdout.lines())
-            .filter(|l| !l.trim().is_empty())
-            .last()
-            .unwrap_or("no output");
+        let last = stderr .lines() .chain(stdout.lines()) .filter(|l| !l.trim().is_empty()) .last() .unwrap_or("no output");
         anyhow::bail!("audiocpp_cli failed for {context}: {last}");
     }
     Ok(format!("{stdout}\n{stderr}"))
@@ -250,8 +222,7 @@ impl BaseTTSPlugin for Audio8Plugin {
         if !output_path.exists() {
             anyhow::bail!(
                 "audiocpp_cli reported success but produced no file at {}",
-                output_path.display()
-            );
+                output_path.display() );
         }
         Ok(())
     }
@@ -274,8 +245,7 @@ impl Audio8Plugin {
         if !output_path.exists() {
             anyhow::bail!(
                 "audiocpp_cli reported success but produced no file at {}",
-                output_path.display()
-            );
+                output_path.display() );
         }
         if let Some(rtf) = log.lines().find(|l| l.contains("metrics.rtf=")) {
             info!("{}", rtf.trim());
@@ -315,43 +285,33 @@ pub fn synthesize_book(
             if info.duration_seconds > 30.0 {
                 messages.push(format!(
                     "reference is {:.1}s: Audio8 copies its pace and shares the 2048-token context, so keep it within 10-30s (~30 words)",
-                    info.duration_seconds
-                ));
+                    info.duration_seconds ));
             }
             if info.longest_silence_seconds > 1.5 {
                 messages.push(format!(
                     "reference contains a {:.1}s pause: the model imitates it, which is the usual cause of long pauses after a few words",
-                    info.longest_silence_seconds
-                ));
+                    info.longest_silence_seconds ));
             } else if info.silence_ratio > 0.35 {
                 messages.push(format!(
                     "{:.0}% of the reference is silence: a continuous reading gives a steadier narration",
-                    info.silence_ratio * 100.0
-                ));
+                    info.silence_ratio * 100.0 ));
             }
             if info.peak > 0.98 {
                 messages.push(
-                    "reference is close to clipping: lower its level, clipped samples degrade the cloned voice"
-                        .to_string(),
-                );
+                    "reference is close to clipping: lower its level, clipped samples degrade the cloned voice" .to_string(), );
             }
-            let words = extra
-                .get("ref_text")
-                .map(|t| t.split_whitespace().count())
-                .unwrap_or(0);
+            let words = extra .get("ref_text") .map(|t| t.split_whitespace().count()) .unwrap_or(0);
             if words == 0 {
                 messages.push("reference transcript is empty (the runtime requires it)".to_string());
             } else if words > 30 {
                 messages.push(format!(
-                    "reference transcript has {words} words: keep the sample around 20-30 words for a stable clone"
-                ));
+                    "reference transcript has {words} words: keep the sample around 20-30 words for a stable clone" ));
             } else {
                 let words_per_second = words as f64 / info.duration_seconds.max(0.1);
                 if !(0.8..=5.0).contains(&words_per_second) {
                     messages.push(format!(
                         "reference transcript looks mismatched: {words} words in {:.1}s ({words_per_second:.1} words/s)",
-                        info.duration_seconds
-                    ));
+                        info.duration_seconds ));
                 }
             }
             for message in messages {
@@ -364,10 +324,7 @@ pub fn synthesize_book(
     }
     let chapters = crate::input::extract_chapters_from(epub_path)?;
     let chapters: Vec<_> = match only {
-        Some(titles) if !titles.is_empty() => chapters
-            .into_iter()
-            .filter(|c| titles.iter().any(|t| t == &c.title))
-            .collect(),
+        Some(titles) if !titles.is_empty() => chapters .into_iter() .filter(|c| titles.iter().any(|t| t == &c.title)) .collect(),
         _ => chapters,
     };
     if chapters.is_empty() {
@@ -378,25 +335,24 @@ pub fn synthesize_book(
     // later does not move.
     let loudness_target =
         crate::audio_profile::loudness_target_for(output_dir, &plugin.variant_name);
-    // A book with a cast is still read by one voice on this engine: say it rather
-    // than dropping the characters silently.
-    if crate::direction::cast_path(output_dir).exists() {
+    // Marks, if this book has any: the cast is read once, and every chapter is
+    // cut at its marks. Without a cast this is None and everything below behaves
+    // exactly as before, with the single voice from the caller.
+    let cast = crate::direction::load_plan(output_dir, &crate::config::paths::reference_voices_dir()) .ok() .flatten();
+    if let Some(p) = cast.as_ref() {
         if let Some(cb) = progress.as_deref_mut() {
-            cb("WARN: this book has a cast, but this engine reads with one voice: the characters are ignored");
+            cb(&format!(
+                "Cast found: {} characters, default speaker '{}'",
+                p.speakers.len(),
+                p.default_speaker ));
         }
     }
 
     // One seed per book, so a re-run of the same book is reproducible.
     let mut extra_owned = extra.clone();
-    let seed_missing = extra_owned
-        .get("seed")
-        .map(|s| s.trim().is_empty() || s.trim() == "-1")
-        .unwrap_or(true);
+    let seed_missing = extra_owned .get("seed") .map(|s| s.trim().is_empty() || s.trim() == "-1") .unwrap_or(true);
     if seed_missing {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(42);
+        let nanos = std::time::SystemTime::now() .duration_since(std::time::UNIX_EPOCH) .map(|d| d.as_nanos() as u64) .unwrap_or(42);
         let seed = (nanos ^ (nanos >> 32)) % 9_999_999 + 1;
         extra_owned.insert("seed".to_string(), seed.to_string());
         if let Some(cb) = progress.as_deref_mut() {
@@ -443,19 +399,51 @@ pub fn synthesize_book(
         let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
         std::fs::create_dir_all(&chapter_dir)?;
 
-        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars, language);
+        // One voice per segment: a chapter is cut at its marks, then each
+        // segment is chunked with the usual budget. Without a cast the whole
+        // chapter is a single segment that uses the voice from the caller.
+        // Audio8 speaks one request at a time, so a piece is (text, speaker).
+        let work: Vec<(String, Option<String>)> = match cast.as_ref() {
+            Some(p) => {
+                let cut = crate::direction::segments(
+                    &chapter.text,
+                    p.marks_for(&chapter.title),
+                    &p.default_speaker, );
+                let cut = if cut.is_empty() {
+                    vec![crate::direction::Segment {
+                        text: chapter.text.clone(),
+                        speaker: p.default_speaker.clone(),
+                        direction: None,
+                    }]
+                } else {
+                    cut
+                };
+                let mut items = Vec::new();
+                for segment in cut {
+                    for piece in chunker::chunk_text(&segment.text, max_words, max_chars, language) {
+                        items.push((piece, Some(segment.speaker.clone())));
+                    }
+                }
+                items
+            }
+            None => chunker::chunk_text(&chapter.text, max_words, max_chars, language) .into_iter() .map(|text| (text, None)) .collect(),
+        };
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!(
                 "Chapter {}/{}: {} ({} chunks)",
                 i + 1,
                 total_chapters,
                 chapter.title,
-                chunks.len()
-            ));
+                work.len() ));
         }
 
-        let mut wavs = Vec::with_capacity(chunks.len());
-        for (j, chunk_text) in chunks.iter().enumerate() {
+        let mut pieces = crate::direction::PieceList {
+            version: crate::direction::CURRENT_VERSION,
+            chapter: chapter.title.clone(),
+            pieces: Vec::new(),
+        };
+        let mut wavs = Vec::with_capacity(work.len());
+        for (j, (chunk_text, speaker_id)) in work.iter().enumerate() {
             if crate::commands::is_stop_requested() {
                 if let Some(cb) = progress.as_deref_mut() {
                     cb("STOP requested — saving recovery state and exiting.");
@@ -471,68 +459,99 @@ pub fn synthesize_book(
                 continue;
             }
 
+            // Voice for this piece: the character's own recording and its
+            // transcript, falling back to the session's single voice. The
+            // transcript belongs to the clip, so the session's is never attached
+            // to a different recording.
+            let mut req_reference = reference_audio.map(|s| s.to_string());
+            let mut chunk_extra = extra.clone();
+            if let (Some(p), Some(id)) = (cast.as_ref(), speaker_id.as_ref()) {
+                if let Some(speaker) = p.speaker(id) {
+                    if let Some(clip) = speaker.reference_audio.clone() {
+                        match speaker.transcript.as_ref() {
+                            Some(text) => {
+                                chunk_extra.insert("ref_text".into(), text.clone());
+                            }
+                            None => {
+                                let same = reference_audio .map(|session| {
+                                        crate::direction::same_recording(
+                                            Path::new(&clip),
+                                            Path::new(session), )
+                                    }) .unwrap_or(false);
+                                if !same {
+                                    chunk_extra.remove("ref_text");
+                                }
+                            }
+                        }
+                        req_reference = Some(clip);
+                    }
+                }
+            }
             let request = SynthesizeRequest {
                 text: chunk_text.clone(),
                 output_path: wav_path.to_string_lossy().to_string(),
-                reference_audio: reference_audio.map(|s| s.to_string()),
+                reference_audio: req_reference,
                 language: language.map(|s| s.to_string()),
                 voice: None,
-                extra: extra.clone(),
+                extra: chunk_extra,
             };
 
             match plugin.synthesize_chunk(&request) {
                 Ok(()) => {
-                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path)
-                        .and_then(|secs| rate_guard.observe(chunk_text.chars().count(), secs));
+                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path) .and_then(|secs| rate_guard.observe(chunk_text.chars().count(), secs));
                     if let Some(reason) = suspicion {
                         failed_count += 1;
-                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, chunks.len());
+                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, work.len());
                         if let Some(cb) = progress.as_deref_mut() {
                             cb(&format!(
                                 "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
                                 j + 1,
-                                chunks.len()
-                            ));
+                                work.len() ));
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
                         recovery_state.mark_done(&chapter.title, j);
+                        pieces.pieces.push(crate::direction::Piece {
+                            index: j,
+                            speaker: speaker_id.clone().unwrap_or_default(),
+                            direction: None,
+                            chars: chunk_text.chars().count(),
+                            file: wav_path .file_name() .map(|n| n.to_string_lossy().to_string()),
+                        });
                         wavs.push(wav_path);
                         done_count += 1;
                     }
                 }
                 Err(e) => {
                     failed_count += 1;
-                    warn!("chunk {}/{} failed: {e:#}", j + 1, chunks.len());
+                    warn!("chunk {}/{} failed: {e:#}", j + 1, work.len());
                     if let Some(cb) = progress.as_deref_mut() {
                         cb(&format!(
                             "WARN: chunk {}/{} failed: {}",
                             j + 1,
-                            chunks.len(),
-                            e.to_string().lines().next().unwrap_or(&e.to_string())
-                        ));
+                            work.len(),
+                            e.to_string().lines().next().unwrap_or(&e.to_string()) ));
                     }
                     recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
                 }
             }
         }
 
-        let chapter_failed = recovery_state
-            .failed
-            .get(&chapter.title)
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
+        // The piece list is what lets a retry reproduce the same voice for this
+        // block; written chapter by chapter, only when the book has a cast.
+        if cast.is_some() {
+            if let Err(e) = crate::direction::save_pieces(output_dir, &pieces) {
+                warn!("cannot write the piece list for '{}': {e:#}", chapter.title);
+            }
+        }
+
+        let chapter_failed = recovery_state .failed .get(&chapter.title) .map(|v| !v.is_empty()) .unwrap_or(false);
         if chapter_failed {
-            let n = recovery_state
-                .failed
-                .get(&chapter.title)
-                .map(|v| v.len())
-                .unwrap_or(0);
+            let n = recovery_state .failed .get(&chapter.title) .map(|v| v.len()) .unwrap_or(0);
             if let Some(cb) = progress.as_deref_mut() {
                 cb(&format!(
                     "Merge skipped for '{}': {n} chunk(s) failed. Retry them in Error Recovery, then use Merge All Chunks.",
-                    chapter.title
-                ));
+                    chapter.title ));
             }
         } else if !wavs.is_empty() {
             // Level drift between blocks is audible as "the mix changed". A
@@ -541,16 +560,14 @@ pub fn synthesize_book(
             crate::loudness::match_chapter_blocks(
                 &wavs,
                 loudness_target,
-                &mut progress,
-            );
+                &mut progress, );
             let base = crate::utils::sanitize_filename(&chapter.title);
             let merged = merger::merge_chapter(&wavs, output_dir, &base, ffmpeg)?;
             if let Some(cb) = progress.as_deref_mut() {
                 cb(&format!(
                     "Merged {} chunk(s) into {}",
                     wavs.len(),
-                    merged.display()
-                ));
+                    merged.display() ));
             }
         }
 
@@ -559,8 +576,7 @@ pub fn synthesize_book(
 
     if let Some(cb) = progress.as_deref_mut() {
         cb(&format!(
-            "Done. {done_count} chunk(s) converted, {failed_count} failed."
-        ));
+            "Done. {done_count} chunk(s) converted, {failed_count} failed." ));
     }
     Ok(done_count)
 }

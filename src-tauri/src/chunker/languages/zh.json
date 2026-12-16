@@ -30,6 +30,6 @@
   ],
   "connectors": [],
   "abbreviations": [],
-  "verified": "2026-12-08",
+  "verified": "",
   "note": "Niente connettivi: non ci sono spazi fra le parole. Contano la punteggiatura cinese (。，；：、) e il taglio a confine di carattere. Il cantonese usa la stessa punteggiatura scritta, quindi ricade qui."
 }

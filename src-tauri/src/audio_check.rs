@@ -31,7 +31,7 @@ pub const MIN_CHARS_FOR_MEDIAN_COMPARISON: usize = 80;
 
 /// Below this length a block's duration is too noisy to compare with an
 /// expectation: a 30-character tail measured 1.7 s instead of 1.9 s and was
-/// wrongly reported as truncated (2026-12-08).
+/// wrongly reported as truncated.
 pub const MIN_CHARS_FOR_TRUNCATION_CHECK: usize = 80;
 
 /// Tracks the speaking rate of the chunks generated for one job and reports the

@@ -95,10 +95,7 @@ pub fn median_f0_hz(samples: &[i16], sample_rate: u32) -> Option<(f64, usize)> {
     let rate = sample_rate as f64 / factor as f64;
     // Decimation with a box average over the same span: a crude anti-alias
     // filter, enough to keep the periodicity of a voice intact.
-    let reduced: Vec<f64> = samples
-        .chunks(factor)
-        .map(|chunk| chunk.iter().map(|s| *s as f64).sum::<f64>() / chunk.len() as f64)
-        .collect();
+    let reduced: Vec<f64> = samples .chunks(factor) .map(|chunk| chunk.iter().map(|s| *s as f64).sum::<f64>() / chunk.len() as f64) .collect();
 
     let window = ((rate * WINDOW_SECONDS) as usize).max(64);
     let hop = ((rate * HOP_SECONDS) as usize).max(window / 2);
@@ -111,10 +108,7 @@ pub fn median_f0_hz(samples: &[i16], sample_rate: u32) -> Option<(f64, usize)> {
     // First pass: the energy of every frame, so the pauses can be told apart
     // from the speech before spending anything on the autocorrelation.
     let starts: Vec<usize> = (0..=reduced.len() - window).step_by(hop).collect();
-    let energies: Vec<f64> = starts
-        .iter()
-        .map(|start| reduced[*start..start + window].iter().map(|v| v * v).sum())
-        .collect();
+    let energies: Vec<f64> = starts .iter() .map(|start| reduced[*start..start + window].iter().map(|v| v * v).sum()) .collect();
     let loudest = energies.iter().cloned().fold(0.0_f64, f64::max);
     if loudest <= 0.0 {
         return None;
@@ -228,14 +222,33 @@ fn frame_pitch(frame: &[f64], rate: f64, lag_min: usize, lag_max: usize) -> Opti
 /// was); here the file is only listened to, so a stereo or 24-bit file is
 /// welcome.
 fn read_mono(path: &Path) -> Result<(u32, Vec<i16>)> {
-    let mut reader = hound::WavReader::open(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let mut reader = hound::WavReader::open(path) .with_context(|| format!("cannot read {}", path.display()))?;
     let spec = reader.spec();
+    // OuteTTS writes its blocks as 32-bit float (the DAC decoder outputs floats),
+    // so refusing anything but integer PCM left the one engine whose auditions
+    // matter most — the profiles are the only voices it has — without measures.
+    if spec.sample_format == hound::SampleFormat::Float && spec.bits_per_sample == 32 {
+        let channels = spec.channels.max(1) as usize;
+        let mut mono: Vec<i16> = Vec::new();
+        let mut accumulator = 0.0_f64;
+        let mut index = 0usize;
+        for sample in reader.samples::<f32>() {
+            let value = sample.with_context(|| format!("cannot read {}", path.display()))?;
+            accumulator += value as f64;
+            index += 1;
+            if index == channels {
+                let averaged = accumulator / channels as f64 * 32767.0;
+                mono.push(averaged.clamp(-32768.0, 32767.0) as i16);
+                accumulator = 0.0;
+                index = 0;
+            }
+        }
+        return Ok((spec.sample_rate, mono));
+    }
     if spec.sample_format != hound::SampleFormat::Int {
         bail!(
-            "{} is not integer PCM: casting samples are measured on 16/24/32-bit WAV only",
-            path.display()
-        );
+            "{} is not integer or 32-bit float PCM: casting samples are measured on those formats only",
+            path.display() );
     }
     let bits = spec.bits_per_sample;
     if !(bits == 16 || bits == 24 || bits == 32) {
@@ -267,12 +280,10 @@ mod tests {
 
     fn tone(hz: f64, seconds: f64, rate: u32, amplitude: f64) -> Vec<i16> {
         let count = (seconds * rate as f64) as usize;
-        (0..count)
-            .map(|i| {
+        (0..count) .map(|i| {
                 let t = i as f64 / rate as f64;
                 (amplitude * (2.0 * std::f64::consts::PI * hz * t).sin()) as i16
-            })
-            .collect()
+            }) .collect()
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -323,12 +334,10 @@ mod tests {
     fn noise_has_no_pitch() {
         // Deterministic pseudo-random noise: no periodicity, so no fundamental.
         let mut state = 123_456_789u32;
-        let samples: Vec<i16> = (0..44_100)
-            .map(|_| {
+        let samples: Vec<i16> = (0..44_100) .map(|_| {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 ((state >> 16) as i32 - 32_768) as i16 / 2
-            })
-            .collect();
+            }) .collect();
         assert!(median_f0_hz(&samples, 44_100).is_none());
     }
 
@@ -342,8 +351,7 @@ mod tests {
         assert!(
             (sample.chars_per_second - 16.0).abs() < 0.2,
             "{}",
-            sample.chars_per_second
-        );
+            sample.chars_per_second );
         assert!((sample.median_f0_hz.unwrap() - 180.0).abs() < 10.0);
         assert!(sample.level_dbfs.unwrap() < 0.0);
         assert!(sample.peak_dbfs.unwrap() > sample.level_dbfs.unwrap());

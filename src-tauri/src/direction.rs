@@ -5,7 +5,7 @@
 //! writes `<book_dir>/direction.json`. This module holds that model and the
 //! validator; nothing here generates audio.
 //!
-//! Two rules decided with Carlo on 2026-12-08 shape everything below:
+//! Two rules decided for this project shape everything below:
 //!   * marks are anchored to **quotations** of the extracted text, never to
 //!     character positions, so they survive a re-extraction;
 //!   * the direction is written **in the language of the engine the file was
@@ -131,6 +131,11 @@ pub struct ValidationContext {
     pub chapters: Option<Vec<(String, String)>>,
     /// Chunker generation of the running code, to compare with the file.
     pub chunker_version: u32,
+    /// Archive voices that carry the text of their recording: archive id →
+    /// transcript. A cast member reaches the transcript only through the
+    /// archive, so an engine that cannot speak without one (Audio8) can be
+    /// refused here instead of failing mid-book.
+    pub archive_transcripts: std::collections::HashMap<String, String>,
 }
 
 pub struct Report {
@@ -153,24 +158,17 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
     if doc.version != CURRENT_VERSION {
         errors.push(format!(
             "the file is version {} but this build reads version {CURRENT_VERSION}: rewrite it for the current version",
-            doc.version
-        ));
+            doc.version ));
     }
 
-    let engine = doc
-        .meta
-        .engine_id
-        .clone()
-        .or_else(|| ctx.engine_id.clone());
+    let engine = doc .meta .engine_id .clone() .or_else(|| ctx.engine_id.clone());
     match &engine {
         None => warnings.push(
-            "meta.engine_id is missing and no engine is configured: the direction cannot be checked against an engine".into(),
-        ),
+            "meta.engine_id is missing and no engine is configured: the direction cannot be checked against an engine".into(), ),
         Some(e) if ctx.engine_id.as_deref().map(|c| c != e).unwrap_or(false) => {
             warnings.push(format!(
                 "the file was written for '{e}' but the session engine is '{}': the marks will be rejected at generation time",
-                ctx.engine_id.clone().unwrap_or_default()
-            ));
+                ctx.engine_id.clone().unwrap_or_default() ));
         }
         _ => {}
     }
@@ -178,8 +176,7 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
         if declared != ctx.chunker_version {
             warnings.push(format!(
                 "the file was written with chunker version {declared}, this build uses {}: quotations were re-checked, so the marks still apply if the text is unchanged",
-                ctx.chunker_version
-            ));
+                ctx.chunker_version ));
         }
     }
 
@@ -199,20 +196,14 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
         } else {
             seen.push(id);
         }
-        let has_voice = member
-            .voice
-            .as_deref()
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
-        let has_reference = member
-            .reference_audio
-            .as_deref()
-            .map(|p| !p.trim().is_empty())
-            .unwrap_or(false);
-        if !has_voice && !has_reference {
+        let has_voice = member .voice .as_deref() .map(|v| !v.trim().is_empty()) .unwrap_or(false);
+        let has_reference = member .reference_audio .as_deref() .map(|p| !p.trim().is_empty()) .unwrap_or(false);
+        // VoxCPM2 can build a voice from a description alone (Voice Design),
+        // so a description counts as a voice for that engine.
+        let has_description = member .direction .as_ref() .and_then(|d| d.instruct.as_deref()) .map(|i| !i.trim().is_empty()) .unwrap_or(false);
+        if !has_voice && !has_reference && !(engine.as_deref().map(is_voxcpm2).unwrap_or(false) && has_description) {
             errors.push(format!(
-                "cast '{id}' has neither a voice nor a reference_audio: it cannot be spoken"
-            ));
+                "cast '{id}' has neither a voice nor a reference_audio: it cannot be spoken" ));
         }
         if has_voice && !ctx.voices.is_empty() {
             let voice = member.voice.clone().unwrap_or_default();
@@ -221,8 +212,7 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
                 sample.sort();
                 errors.push(format!(
                     "cast '{id}' uses voice '{voice}', which the configured engine does not have; installed voices include: {}",
-                    sample.join(", ")
-                ));
+                    sample.join(", ") ));
             }
         }
         // Voice Design builds the voice from a description: it has no presets,
@@ -232,12 +222,10 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             if has_voice {
                 errors.push(format!(
                     "cast '{id}' uses the preset voice '{}', but the Voice Design variant has no preset voices: describe the character's voice in direction.instruct",
-                    member.voice.clone().unwrap_or_default()
-                ));
+                    member.voice.clone().unwrap_or_default() ));
             } else if has_reference {
                 warnings.push(format!(
-                    "cast '{id}' points at a reference clip, but the Voice Design variant builds the voice from its description: the clip is ignored"
-                ));
+                    "cast '{id}' points at a reference clip, but the Voice Design variant builds the voice from its description: the clip is ignored" ));
             }
         }
         // Each Qwen variant takes one kind of voice, and using the other kind is
@@ -247,13 +235,58 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             if is_voice_clone(engine) && has_voice && !has_reference {
                 warnings.push(format!(
                     "cast '{id}' uses the preset voice '{}', but the Base variant clones a clip and has no presets: the session reference is used instead",
-                    member.voice.clone().unwrap_or_default()
-                ));
+                    member.voice.clone().unwrap_or_default() ));
             }
             if is_custom_voice(engine) && has_reference && !has_voice {
                 warnings.push(format!(
-                    "cast '{id}' points at a reference clip, but the Custom Voice variant has no cloning: the clip is ignored, so give this character a preset voice"
-                ));
+                    "cast '{id}' points at a reference clip, but the Custom Voice variant has no cloning: the clip is ignored, so give this character a preset voice" ));
+            }
+        }
+        // Audio8 clones a recording and cannot speak without its exact text.
+        // The transcript can only reach the engine through the voice archive, so
+        // a bare path is refused here rather than failing on the first block.
+        if engine.as_deref().map(is_audio8).unwrap_or(false) {
+            if has_voice {
+                errors.push(format!(
+                    "cast '{id}' uses the preset voice '{}', but Audio8 has no preset voices: it clones a reference recording, so give this character a voice_ref from the archive (or reference_audio plus its transcript in the archive)",
+                    member.voice.clone().unwrap_or_default() ));
+            }
+            if has_reference {
+                let transcript_known = member .voice_ref .as_deref() .map(|r| ctx.archive_transcripts.contains_key(r)) .unwrap_or(false);
+                if !transcript_known {
+                    errors.push(format!(
+                        "cast '{id}' gives Audio8 a recording without its text: the runtime refuses to start without the transcript. Register the clip in the voice archive with its transcript (voice action=add) and point this character at it with voice_ref" ));
+                }
+            }
+        }
+        // VoxCPM2 has no preset voices at all: a clip (cloning) or a description
+        // (Voice Design). A preset name would be silently dropped.
+        if engine.as_deref().map(is_voxcpm2).unwrap_or(false) {
+            if has_voice {
+                errors.push(format!(
+                    "cast '{id}' uses the preset voice '{}', but VoxCPM2 has no preset voices: give this character a reference_audio (cloning) or describe the voice in direction.instruct (Voice Design)",
+                    member.voice.clone().unwrap_or_default() ));
+            }
+            if has_reference && has_description {
+                warnings.push(format!(
+                    "cast '{id}' has both a reference clip and a description: VoxCPM2 applies the description as style and the clip as the voice, which is allowed but makes the result harder to predict" ));
+            }
+        }
+        // OuteTTS reads a speaker profile it already has; the runtime has no
+        // cloning, so a raw recording is not a voice for it.
+        if engine.as_deref().map(is_outetts).unwrap_or(false) {
+            if has_reference && !has_voice {
+                errors.push(format!(
+                    "cast '{id}' points at a reference recording, but OuteTTS cannot clone at runtime: it reads a speaker profile on disk, so give this character voice = one of the installed profiles{}",
+                    if ctx.voices.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", ctx.voices.join(", "))
+                    } ));
+            }
+            if has_reference && has_voice {
+                warnings.push(format!(
+                    "cast '{id}' has both a speaker profile and a reference clip: OuteTTS speaks with the profile and ignores the clip" ));
             }
         }
         if has_reference {
@@ -261,8 +294,7 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             if !path.exists() {
                 errors.push(format!(
                     "cast '{id}' points at reference audio '{}', which does not exist on this machine",
-                    path.display()
-                ));
+                    path.display() ));
             }
         }
         if let Some(direction) = &member.direction {
@@ -273,8 +305,7 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
     if let Some(default_speaker) = &doc.default_speaker {
         if !doc.cast.iter().any(|m| m.id == *default_speaker) {
             errors.push(format!(
-                "default_speaker '{default_speaker}' is not one of the cast ids"
-            ));
+                "default_speaker '{default_speaker}' is not one of the cast ids" ));
         }
     }
 
@@ -294,18 +325,15 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
         if let Some(speaker) = &mark.speaker {
             if !doc.cast.iter().any(|m| m.id == *speaker) {
                 errors.push(format!(
-                    "{where_} names speaker '{speaker}', which is not in the cast"
-                ));
+                    "{where_} names speaker '{speaker}', which is not in the cast" ));
             }
         } else {
             errors.push(format!(
-                "{where_} does not declare a speaker (no default is applied to a mark)"
-            ));
+                "{where_} does not declare a speaker (no default is applied to a mark)" ));
         }
         if mark.occurrence == 0 {
             errors.push(format!(
-                "{where_} has occurrence 0: occurrences start at 1"
-            ));
+                "{where_} has occurrence 0: occurrences start at 1" ));
         }
         if let Some(direction) = &mark.direction {
             validate_direction(direction, &where_, engine.as_deref(), &mut errors);
@@ -313,35 +341,30 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
 
         let Some(chapter_title) = &mark.chapter else {
             errors.push(format!(
-                "{where_} does not declare a chapter: every mark must name one"
-            ));
+                "{where_} does not declare a chapter: every mark must name one" ));
             continue;
         };
         match &ctx.chapters {
             None => warnings.push(format!(
-                "{where_}: quotations were not checked because no book is loaded"
-            )),
+                "{where_}: quotations were not checked because no book is loaded" )),
             Some(chapters) => {
                 match chapters.iter().find(|(title, _)| title == chapter_title) {
                     None => {
                         let names: Vec<&str> = chapters.iter().map(|(t, _)| t.as_str()).collect();
                         errors.push(format!(
                             "{where_} refers to a chapter that does not exist in this book; chapters: {}",
-                            names.join(", ")
-                        ));
+                            names.join(", ") ));
                     }
                     Some((_, text)) => {
                         let found = text.matches(mark.quote.as_str()).count();
                         if found == 0 {
                             errors.push(format!(
                                 "{where_}: the quotation \"{}\" is not in the extracted text of that chapter (the match is literal)",
-                                mark.quote
-                            ));
+                                mark.quote ));
                         } else if mark.occurrence > found {
                             errors.push(format!(
                                 "{where_}: the quotation occurs {found} time(s) in that chapter, so occurrence {} cannot be selected",
-                                mark.occurrence
-                            ));
+                                mark.occurrence ));
                         }
                     }
                 }
@@ -351,8 +374,7 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
 
     if errors.is_empty() && engine.as_deref().map(is_zonos).unwrap_or(false) {
         warnings.push(
-            "ZONOS3-Mini cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine".into(),
-        );
+            "ZONOS3-Mini cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine".into(), );
     }
 
     Report { errors, warnings }
@@ -379,6 +401,62 @@ fn is_voice_clone(engine: &str) -> bool {
     is_qwen(engine) && !is_custom_voice(engine) && !is_voice_design(engine)
 }
 
+fn is_audio8(engine: &str) -> bool {
+    engine.starts_with("Audio8")
+}
+
+fn is_voxcpm2(engine: &str) -> bool {
+    engine.starts_with("VoxCPM2")
+}
+
+fn is_outetts(engine: &str) -> bool {
+    engine.starts_with("OuteTTS")
+}
+
+/// The `extra` key that carries the transcript of a reference clip. Qwen Base
+/// and Audio8 read `ref_text`, VoxCPM2 reads `prompt_text`; Zonos and OuteTTS
+/// take no transcript at all.
+pub fn transcript_key(engine: &str) -> Option<&'static str> {
+    if is_voxcpm2(engine) {
+        Some("prompt_text")
+    } else if is_audio8(engine) || is_qwen(engine) {
+        Some("ref_text")
+    } else {
+        None
+    }
+}
+
+/// The `extra` key that carries the numeric cursor doses (Zonos only).
+pub fn controls_key(engine: &str) -> Option<&'static str> {
+    if is_zonos(engine) {
+        Some("steer")
+    } else {
+        None
+    }
+}
+
+/// The `extra` key that carries a direction written as language: Qwen reads
+/// `instruct`, VoxCPM2 reads `voice_description` (prefixed to the text).
+pub fn instruct_key(engine: &str) -> Option<&'static str> {
+    if is_qwen(engine) {
+        Some("instruct")
+    } else if is_voxcpm2(engine) {
+        Some("voice_description")
+    } else {
+        None
+    }
+}
+
+/// The `extra` key that carries a voice the engine already has by name
+/// (OuteTTS speaker profiles).
+pub fn preset_voice_key(engine: &str) -> Option<&'static str> {
+    if is_outetts(engine) {
+        Some("speaker")
+    } else {
+        None
+    }
+}
+
 fn validate_direction(
     direction: &Direction,
     context: &str,
@@ -387,32 +465,25 @@ fn validate_direction(
 ) {
     let has_controls = direction.controls.is_some();
     let has_accents = direction.accents.is_some();
-    let has_instruct = direction
-        .instruct
-        .as_deref()
-        .map(|i| !i.trim().is_empty())
-        .unwrap_or(false);
+    let has_instruct = direction .instruct .as_deref() .map(|i| !i.trim().is_empty()) .unwrap_or(false);
 
     let Some(engine) = engine else {
         errors.push(format!(
-            "{context} declares a direction but no engine is known: write meta.engine_id"
-        ));
+            "{context} declares a direction but no engine is known: write meta.engine_id" ));
         return;
     };
 
     if is_zonos(engine) {
         if has_instruct {
             errors.push(format!(
-                "{context}: 'instruct' is not a ZONOS3-Mini control; use 'controls' (numeric doses) and/or 'accents'"
-            ));
+                "{context}: 'instruct' is not a ZONOS3-Mini control; use 'controls' (numeric doses) and/or 'accents'" ));
         }
         for (label, block) in [("controls", &direction.controls), ("accents", &direction.accents)] {
             let Some(block) = block else { continue };
             for (name, value) in block {
                 if !value.is_number() {
                     errors.push(format!(
-                        "{context}: '{label}.{name}' must be a number, got {value}"
-                    ));
+                        "{context}: '{label}.{name}' must be a number, got {value}" ));
                 }
             }
         }
@@ -422,29 +493,33 @@ fn validate_direction(
     if is_qwen(engine) {
         if has_controls || has_accents {
             errors.push(format!(
-                "{context}: 'controls' and 'accents' are ZONOS3-Mini controls; Qwen3-TTS takes a natural-language 'instruct'"
-            ));
+                "{context}: 'controls' and 'accents' are ZONOS3-Mini controls; Qwen3-TTS takes a natural-language 'instruct'" ));
         }
         if engine.contains("Base") {
             if has_instruct {
                 errors.push(format!(
-                    "{context}: the Qwen3-TTS Base variant clones a voice and has no 'instruct'; use a Custom Voice or Voice Design variant"
-                ));
+                    "{context}: the Qwen3-TTS Base variant clones a voice and has no 'instruct'; use a Custom Voice or Voice Design variant" ));
             }
             return;
         }
         if !has_instruct {
             errors.push(format!(
-                "{context}: Qwen3-TTS needs an 'instruct' string, e.g. \"Read this angrily, raising the voice at the end\""
-            ));
+                "{context}: Qwen3-TTS needs an 'instruct' string, e.g. \"Read this angrily, raising the voice at the end\"" ));
+        }
+        return;
+    }
+
+    if is_voxcpm2(engine) {
+        if has_controls || has_accents {
+            errors.push(format!(
+                "{context}: 'controls' and 'accents' are ZONOS3-Mini controls; VoxCPM2 takes a natural-language 'instruct' describing the voice, e.g. \"A calm middle-aged male narrator with a deep voice\"" ));
         }
         return;
     }
 
     if has_controls || has_accents || has_instruct {
         errors.push(format!(
-            "{context}: '{engine}' has no direction control; only ZONOS3-Mini (controls/accents) and Qwen3-TTS (instruct) do — remove the direction block"
-        ));
+            "{context}: '{engine}' has no direction control; only ZONOS3-Mini (controls/accents), Qwen3-TTS (instruct) and VoxCPM2 (instruct, as a description of the voice) do — remove the direction block" ));
     }
 }
 
@@ -461,9 +536,7 @@ pub fn cast_path(book_dir: &Path) -> PathBuf {
 /// but the true title is stored inside the file: a rename of the slug must never
 /// silently re-point a chapter.
 pub fn marks_path(book_dir: &Path, chapter: &str) -> PathBuf {
-    cast_dir(book_dir)
-        .join(MARKS_DIR)
-        .join(format!("{}.json", slug(chapter)))
+    cast_dir(book_dir) .join(MARKS_DIR) .join(format!("{}.json", slug(chapter)))
 }
 
 /// Same rule as the voice archive: lowercase ASCII words joined by dashes.
@@ -528,15 +601,13 @@ pub fn save_cast(book_dir: &Path, cast: &CastFile) -> Result<PathBuf> {
     let dir = cast_dir(book_dir);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let path = cast_path(book_dir);
-    std::fs::write(&path, serde_json::to_string_pretty(cast)?)
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    std::fs::write(&path, serde_json::to_string_pretty(cast)?) .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path)
 }
 
 pub fn load_cast(book_dir: &Path) -> Result<CastFile> {
     let path = cast_path(book_dir);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("no {} in {}", CAST_FILE, cast_dir(book_dir).display()))?;
+    let text = std::fs::read_to_string(&path) .with_context(|| format!("no {} in {}", CAST_FILE, cast_dir(book_dir).display()))?;
     serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
 }
 
@@ -545,15 +616,13 @@ pub fn save_marks(book_dir: &Path, marks: &ChapterMarks) -> Result<PathBuf> {
     let path = marks_path(book_dir, &marks.chapter);
     let dir = path.parent().unwrap_or(book_dir);
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    std::fs::write(&path, serde_json::to_string_pretty(marks)?)
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    std::fs::write(&path, serde_json::to_string_pretty(marks)?) .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path)
 }
 
 pub fn load_marks(book_dir: &Path, chapter: &str) -> Result<ChapterMarks> {
     let path = marks_path(book_dir, chapter);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("no marks for chapter '{chapter}'"))?;
+    let text = std::fs::read_to_string(&path) .with_context(|| format!("no marks for chapter '{chapter}'"))?;
     serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
 }
 
@@ -569,10 +638,8 @@ pub fn all_marks(book_dir: &Path) -> Result<Vec<ChapterMarks>> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        let marks: ChapterMarks = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not valid", path.display()))?;
+        let text = std::fs::read_to_string(&path) .with_context(|| format!("cannot read {}", path.display()))?;
+        let marks: ChapterMarks = serde_json::from_str(&text) .with_context(|| format!("{} is not valid", path.display()))?;
         out.push(marks);
     }
     out.sort_by(|a, b| a.chapter.cmp(&b.chapter));
@@ -608,13 +675,10 @@ pub fn document_from(cast: &CastFile, marks: &[ChapterMarks]) -> DirectionDocume
 
 /// Chapter titles and lengths, for `meta.chapters`.
 pub fn chapter_lengths(chapters: &[(String, String)]) -> Vec<ChapterLength> {
-    chapters
-        .iter()
-        .map(|(title, text)| ChapterLength {
+    chapters .iter() .map(|(title, text)| ChapterLength {
             title: title.clone(),
             total_chars: text.chars().count(),
-        })
-        .collect()
+        }) .collect()
 }
 
 /// Which chapters already have marks. A book with two marks out of thirty
@@ -625,17 +689,10 @@ pub struct CoverageRow {
 }
 
 pub fn coverage(chapters: &[String], marks: &[ChapterMarks]) -> Vec<CoverageRow> {
-    chapters
-        .iter()
-        .map(|title| CoverageRow {
+    chapters .iter() .map(|title| CoverageRow {
             chapter: title.clone(),
-            marks: marks
-                .iter()
-                .find(|m| &m.chapter == title)
-                .map(|m| m.marks.len())
-                .unwrap_or(0),
-        })
-        .collect()
+            marks: marks .iter() .find(|m| &m.chapter == title) .map(|m| m.marks.len()) .unwrap_or(0),
+        }) .collect()
 }
 
 /// Read the legacy single-file layout, if it is still there. Callers migrate it
@@ -643,8 +700,7 @@ pub fn coverage(chapters: &[String], marks: &[ChapterMarks]) -> Vec<CoverageRow>
 /// disappears without a trace.
 pub fn load_legacy(book_dir: &Path) -> Result<DirectionDocument> {
     let path = book_dir.join(LEGACY_FILE);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("no {} in {}", LEGACY_FILE, book_dir.display()))?;
+    let text = std::fs::read_to_string(&path) .with_context(|| format!("no {} in {}", LEGACY_FILE, book_dir.display()))?;
     serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
 }
 
@@ -714,10 +770,7 @@ impl Plan {
         self.speakers.get(id)
     }
     pub fn marks_for(&self, chapter: &str) -> &[Mark] {
-        self.chapters
-            .get(chapter)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
+        self.chapters .get(chapter) .map(|v| v.as_slice()) .unwrap_or(&[])
     }
 }
 
@@ -865,10 +918,7 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
             if member.voice.is_none() && member.reference_audio.is_none() {
                 if let Some(entry) = crate::voice_archive::find(&archive, &reference) {
                     member.voice = entry.voice.clone();
-                    member.reference_audio = entry
-                        .reference_audio
-                        .as_ref()
-                        .map(|rel| archive_dir.join(rel).to_string_lossy().to_string());
+                    member.reference_audio = entry .reference_audio .as_ref() .map(|rel| archive_dir.join(rel).to_string_lossy().to_string());
                 }
             }
         }
@@ -895,14 +945,9 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
                 reference_audio: member.reference_audio.clone(),
                 transcript: transcripts.get(&member.id).cloned(),
                 direction: member.direction.clone(),
-            },
-        );
+            }, );
     }
-    let default_speaker = cast
-        .default_speaker
-        .clone()
-        .or_else(|| cast.cast.first().map(|m| m.id.clone()))
-        .unwrap_or_default();
+    let default_speaker = cast .default_speaker .clone() .or_else(|| cast.cast.first().map(|m| m.id.clone())) .unwrap_or_default();
     let mut chapters = std::collections::HashMap::new();
     for chapter in all_marks(book_dir)? {
         chapters.insert(chapter.chapter, chapter.marks);
@@ -935,9 +980,7 @@ pub struct PieceList {
 }
 
 pub fn pieces_path(book_dir: &Path, chapter: &str) -> PathBuf {
-    cast_dir(book_dir)
-        .join("pieces")
-        .join(format!("{}.json", slug(chapter)))
+    cast_dir(book_dir) .join("pieces") .join(format!("{}.json", slug(chapter)))
 }
 
 pub fn save_pieces(book_dir: &Path, list: &PieceList) -> Result<PathBuf> {
@@ -945,8 +988,7 @@ pub fn save_pieces(book_dir: &Path, list: &PieceList) -> Result<PathBuf> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
-    std::fs::write(&path, serde_json::to_string_pretty(list)?)
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    std::fs::write(&path, serde_json::to_string_pretty(list)?) .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path)
 }
 
@@ -959,10 +1001,7 @@ pub fn load_pieces(book_dir: &Path, chapter: &str) -> Option<PieceList> {
 /// The piece with this index in a chapter, for a retry that must not change
 /// voice.
 pub fn piece_for(book_dir: &Path, chapter: &str, index: usize) -> Option<Piece> {
-    load_pieces(book_dir, chapter)?
-        .pieces
-        .into_iter()
-        .find(|p| p.index == index)
+    load_pieces(book_dir, chapter)? .pieces .into_iter() .find(|p| p.index == index)
 }
 
 /// The voice a single block must be re-synthesized with, read back from the
@@ -985,6 +1024,11 @@ impl PieceVoice {
     /// The engine settings a retry must use, written into `extra` so the block
     /// comes back exactly as it was first spoken.
     ///
+    /// The keys are the engine's own (`direction::transcript_key` and friends):
+    /// Qwen and Audio8 read the transcript as `ref_text`, VoxCPM2 as
+    /// `prompt_text`; the direction is `steer` on Zonos, `instruct` on Qwen and
+    /// `voice_description` on VoxCPM2; OuteTTS finds its voice under `speaker`.
+    ///
     /// A retry of a cast block must not inherit the book-wide direction: the
     /// instruction and the cursor doses are the character's, so when the piece
     /// has none the session's are removed rather than kept. The transcript goes
@@ -995,35 +1039,51 @@ impl PieceVoice {
     pub fn apply_to(
         &self,
         extra: &mut std::collections::HashMap<String, String>,
-        session_clip: Option<&str>,
-    ) {
-        match &self.steer {
-            Some(value) => {
-                extra.insert("steer".into(), value.clone());
-            }
-            None => {
-                extra.remove("steer");
-            }
-        }
-        match &self.instruct {
-            Some(value) => {
-                extra.insert("instruct".into(), value.clone());
-            }
-            None => {
-                extra.remove("instruct");
-            }
-        }
-        if let Some(clip) = self.reference_audio.as_deref() {
-            let same = session_clip
-                .map(|session| same_recording(Path::new(session), Path::new(clip)))
-                .unwrap_or(false);
-            match &self.transcript {
+        engine_id: &str,
+        session_clip: Option<&str>, ) {
+        // Every direction key is decided together: the engine's own is filled
+        // from the piece, the others are cleared, so a parameter left over from
+        // another engine can never speak for this character.
+        let engine_controls = controls_key(engine_id);
+        let engine_instruct = instruct_key(engine_id);
+        for key in ["steer", "instruct", "voice_description"] {
+            let value = if Some(key) == engine_controls {
+                self.steer.as_ref()
+            } else if Some(key) == engine_instruct {
+                self.instruct.as_ref()
+            } else {
+                None
+            };
+            match value {
                 Some(value) => {
-                    extra.insert("ref_text".into(), value.clone());
+                    extra.insert(key.into(), value.clone());
                 }
-                None if same => {}
                 None => {
-                    extra.remove("ref_text");
+                    extra.remove(key);
+                }
+            }
+        }
+        if let Some(key) = preset_voice_key(engine_id) {
+            match self.voice.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(value) => {
+                    extra.insert(key.into(), value.to_string());
+                }
+                None => {
+                    extra.remove(key);
+                }
+            }
+        }
+        if let Some(key) = transcript_key(engine_id) {
+            if let Some(clip) = self.reference_audio.as_deref() {
+                let same = session_clip .map(|session| same_recording(Path::new(session), Path::new(clip))) .unwrap_or(false);
+                match &self.transcript {
+                    Some(value) => {
+                        extra.insert(key.into(), value.clone());
+                    }
+                    None if same => {}
+                    None => {
+                        extra.remove(key);
+                    }
                 }
             }
         }
@@ -1039,11 +1099,7 @@ pub fn piece_voice(
     let piece = piece_for(book_dir, chapter, index)?;
     let plan = load_plan(book_dir, archive_dir).ok().flatten()?;
     let speaker = plan.speaker(&piece.speaker)?;
-    let steer = piece
-        .direction
-        .as_ref()
-        .or(speaker.direction.as_ref())
-        .and_then(|direction| {
+    let steer = piece .direction .as_ref() .or(speaker.direction.as_ref()) .and_then(|direction| {
             let mut payload = serde_json::Map::new();
             if let Some(controls) = direction.controls.as_ref() {
                 for (k, v) in controls {
@@ -1066,12 +1122,7 @@ pub fn piece_voice(
         reference_audio: speaker.reference_audio.clone(),
         transcript: speaker.transcript.clone(),
         steer,
-        instruct: piece
-            .direction
-            .as_ref()
-            .or(speaker.direction.as_ref())
-            .and_then(|direction| direction.instruct.clone())
-            .filter(|text| !text.trim().is_empty()),
+        instruct: piece .direction .as_ref() .or(speaker.direction.as_ref()) .and_then(|direction| direction.instruct.clone()) .filter(|text| !text.trim().is_empty()),
     })
 }
 
@@ -1089,8 +1140,7 @@ mod tests {
         vec![
             chapter(
                 "Canto I",
-                "Nel mezzo del cammin di nostra vita. Poi disse: il vento. E ancora il vento.",
-            ),
+                "Nel mezzo del cammin di nostra vita. Poi disse: il vento. E ancora il vento.", ),
             chapter("Canto II", "Altro testo, senza la frase cercata."),
         ]
     }
@@ -1105,6 +1155,7 @@ mod tests {
             voices: vec!["Ginevra_it_F_1".into(), "Lorenzo_it_M_1".into()],
             chapters,
             chunker_version: 2,
+            archive_transcripts: std::collections::HashMap::new(),
         }
     }
 
@@ -1163,8 +1214,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("neither a voice nor a reference_audio")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1175,8 +1225,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("Voce_Inventata") && e.contains("installed voices")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1187,8 +1236,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("default_speaker 'nessuno'")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1199,8 +1247,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("Canto IX") && e.contains("Canto I")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1211,8 +1258,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("is not in the extracted text")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1223,8 +1269,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("occurs 2 time(s)")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1235,8 +1280,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("does not declare a speaker")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1247,8 +1291,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("speaker 'paolo'")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1263,8 +1306,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("'instruct' is not a ZONOS3-Mini control")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
 
         let qwen_doc = doc(json!({
             "version": 1,
@@ -1277,8 +1319,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("ZONOS3-Mini controls")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1294,8 +1335,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("needs an 'instruct'")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
 
         let base = doc(json!({
             "version": 1,
@@ -1308,8 +1348,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("Base variant")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1325,8 +1364,7 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("has no direction control")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     #[test]
@@ -1354,8 +1392,7 @@ mod tests {
         assert!(
             report.warnings.iter().any(|w| w.contains("no book is loaded")),
             "{:?}",
-            report.warnings
-        );
+            report.warnings );
     }
 
     #[test]
@@ -1364,8 +1401,7 @@ mod tests {
         assert!(
             report.warnings.iter().any(|w| w.contains("was written for 'ZONOS3-Mini'")),
             "{:?}",
-            report.warnings
-        );
+            report.warnings );
     }
 
     #[test]
@@ -1376,15 +1412,13 @@ mod tests {
         assert!(
             report.errors.iter().any(|e| e.contains("version 99")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
     }
 
     fn temp_book(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "abg-cast-{tag}-{}",
-            std::process::id()
-        ));
+            std::process::id() ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1427,9 +1461,7 @@ mod tests {
                 meta: Meta::default(),
                 default_speaker: None,
                 cast: vec![],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         for title in ["Canto I", "Canto II"] {
             save_marks(
                 &dir,
@@ -1443,9 +1475,7 @@ mod tests {
                         speaker: Some("narratore".into()),
                         direction: None,
                     }],
-                },
-            )
-            .unwrap();
+                }, ) .unwrap();
         }
         let all = all_marks(&dir).unwrap();
         assert_eq!(all.len(), 2);
@@ -1461,9 +1491,7 @@ mod tests {
                 version: 1,
                 chapter: "Canto I".into(),
                 marks: vec![],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         let all = all_marks(&dir).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all.iter().find(|c| c.chapter == "Canto I").unwrap().marks.len(), 0);
@@ -1532,8 +1560,7 @@ mod tests {
         assert_eq!(
             text.chars().collect::<String>().matches("vento").count(),
             3,
-            "the book must still contain all three"
-        );
+            "the book must still contain all three" );
         // The second occurrence is the marked one: it follows "secondo ".
         let index = out.iter().position(|s| s.speaker == "dante").unwrap();
         assert!(out[index].text.contains("vento"));
@@ -1556,8 +1583,7 @@ mod tests {
         let out = segments(text, &marks, "narratore");
         assert!(
             out.iter().all(|s| s.text.chars().filter(|c| c.is_alphanumeric()).count() > 0),
-            "no silent block: {out:?}"
-        );
+            "no silent block: {out:?}" );
         let rebuilt: String = out.iter().map(|s| s.text.clone()).collect();
         assert_eq!(rebuilt, text, "nothing may be lost");
 
@@ -1614,8 +1640,7 @@ mod tests {
         let out = segments(text, &marks, "narratore");
         assert!(
             out.iter().all(|s| s.speaker != "virgilio"),
-            "the overlapping mark must be skipped: {out:?}"
-        );
+            "the overlapping mark must be skipped: {out:?}" );
         let rebuilt: String = out.iter().map(|s| s.text.clone()).collect();
         assert_eq!(rebuilt, text);
     }
@@ -1650,13 +1675,11 @@ mod tests {
                                 m.insert("gender".into(), json!(-2));
                                 m
                             }),
-                            ..Direction::default()
+                ..Direction::default()
                         }),
                     },
                 ],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         save_marks(
             &dir,
             &ChapterMarks {
@@ -1669,9 +1692,7 @@ mod tests {
                     speaker: Some("dante".into()),
                     direction: None,
                 }],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         let archive = temp_book("plan-archive");
         let plan = load_plan(&dir, &archive).unwrap().expect("a cast exists");
         assert_eq!(plan.default_speaker, "narratore");
@@ -1702,9 +1723,7 @@ mod tests {
                     reference_audio: None,
                     direction: None,
                 }],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         let archive = temp_book("plan-transcript-archive");
         let mut voices = crate::voice_archive::Archive::default();
         voices.voices.push(crate::voice_archive::VoiceEntry {
@@ -1726,8 +1745,7 @@ mod tests {
         let speaker = plan.speaker("nonno").unwrap();
         assert_eq!(
             speaker.transcript.as_deref(),
-            Some("Cinquant'anni fa, in questo cortile.")
-        );
+            Some("Cinquant'anni fa, in questo cortile.") );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
     }
@@ -1746,7 +1764,7 @@ mod tests {
     fn qwen_instruct(text: &str) -> Direction {
         Direction {
             instruct: Some(text.into()),
-            ..Direction::default()
+                ..Direction::default()
         }
     }
 
@@ -1763,9 +1781,7 @@ mod tests {
                     cast_with_direction("narratore", None),
                     cast_with_direction("dante", Some(qwen_instruct("Read this angrily"))),
                 ],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         save_pieces(
             &dir,
             &PieceList {
@@ -1778,32 +1794,27 @@ mod tests {
                     chars: 10,
                     file: None,
                 }],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         let archive = temp_book("pieces-instruct-archive");
         let piece = piece_voice(&dir, &archive, "Canto I", 0).expect("the piece exists");
         assert_eq!(
             piece.instruct.as_deref(),
             Some("Read this angrily"),
-            "the character's instruction must survive a retry"
-        );
+            "the character's instruction must survive a retry" );
 
         let mut extra = std::collections::HashMap::new();
         extra.insert("instruct".into(), "Read calmly".into());
         extra.insert("steer".into(), "{\"pace\":1}".into());
         extra.insert("ref_text".into(), "the session transcript".into());
-        piece.apply_to(&mut extra, None);
+        piece.apply_to(&mut extra, "Qwen3-TTS-12Hz-1.7B-CustomVoice", None);
         assert_eq!(
             extra.get("instruct").map(String::as_str),
-            Some("Read this angrily")
-        );
+            Some("Read this angrily") );
         assert!(extra.get("steer").is_none(), "Qwen has no cursor doses: {extra:?}");
         // No clip of its own: the session's transcript stays with the session's clip.
         assert_eq!(
             extra.get("ref_text").map(String::as_str),
-            Some("the session transcript")
-        );
+            Some("the session transcript") );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
     }
@@ -1825,21 +1836,19 @@ mod tests {
         };
         let mut extra = std::collections::HashMap::new();
         extra.insert("ref_text".into(), "il testo della registrazione".into());
-        voice.apply_to(&mut extra, Some(&clip.to_string_lossy()));
+        voice.apply_to(&mut extra, "Qwen3-TTS-12Hz-0.6B-Base", Some(&clip.to_string_lossy()));
         assert_eq!(
             extra.get("ref_text").map(String::as_str),
-            Some("il testo della registrazione")
-        );
+            Some("il testo della registrazione") );
         // A different clip must not inherit it.
         let other = dir.join("altra.wav");
         std::fs::write(&other, b"RIFFfake").unwrap();
         let mut extra2 = std::collections::HashMap::new();
         extra2.insert("ref_text".into(), "il testo della registrazione".into());
-        voice.apply_to(&mut extra2, Some(&other.to_string_lossy()));
+        voice.apply_to(&mut extra2, "Qwen3-TTS-12Hz-0.6B-Base", Some(&other.to_string_lossy()));
         assert!(
             extra2.get("ref_text").is_none(),
-            "a different recording must not carry the previous transcript: {extra2:?}"
-        );
+            "a different recording must not carry the previous transcript: {extra2:?}" );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1853,9 +1862,7 @@ mod tests {
                 meta: Meta::default(),
                 default_speaker: Some("narratore".into()),
                 cast: vec![cast_with_direction("narratore", None)],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         save_pieces(
             &dir,
             &PieceList {
@@ -1868,18 +1875,15 @@ mod tests {
                     chars: 10,
                     file: None,
                 }],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         let archive = temp_book("pieces-no-instruct-archive");
         let piece = piece_voice(&dir, &archive, "Canto I", 0).unwrap();
         let mut extra = std::collections::HashMap::new();
         extra.insert("instruct".into(), "Read with a whisper".into());
-        piece.apply_to(&mut extra, None);
+        piece.apply_to(&mut extra, "Qwen3-TTS-12Hz-1.7B-CustomVoice", None);
         assert!(
             extra.get("instruct").is_none(),
-            "a character with no direction must not inherit the narrator's: {extra:?}"
-        );
+            "a character with no direction must not inherit the narrator's: {extra:?}" );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
     }
@@ -1899,21 +1903,13 @@ mod tests {
         context.voices = Vec::new();
         let report = validate(&document, &context);
         assert!(
-            report
-                .errors
-                .iter()
-                .any(|e| e.contains("has no preset voices")),
+            report .errors .iter() .any(|e| e.contains("has no preset voices")),
             "{:?}",
-            report.errors
-        );
+            report.errors );
         assert!(
-            report
-                .warnings
-                .iter()
-                .any(|w| w.contains("the clip is ignored")),
+            report .warnings .iter() .any(|w| w.contains("the clip is ignored")),
             "{:?}",
-            report.warnings
-        );
+            report.warnings );
     }
 
     #[test]
@@ -1984,9 +1980,7 @@ mod tests {
                         direction: None,
                     },
                 ],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
         save_pieces(
             &dir,
             &PieceList {
@@ -2009,15 +2003,13 @@ mod tests {
                                 m.insert("pace".into(), json!(1));
                                 m
                             }),
-                            ..Direction::default()
+                ..Direction::default()
                         }),
                         chars: 10,
                         file: None,
                     },
                 ],
-            },
-        )
-        .unwrap();
+            }, ) .unwrap();
 
         let narrator = piece_voice(&dir, &archive, "Canto I", 3).expect("piece 3");
         assert_eq!(narrator.voice.as_deref(), Some("Ginevra_it_F_1"));
@@ -2028,8 +2020,7 @@ mod tests {
         assert_eq!(
             dante.steer.as_deref(),
             Some("{\"pace\":1}"),
-            "the direction travels with the block, so the retry keeps the tone"
-        );
+            "the direction travels with the block, so the retry keeps the tone" );
 
         assert!(piece_voice(&dir, &archive, "Canto I", 9).is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -2045,5 +2036,206 @@ mod tests {
         // Counted in characters, not bytes: the book text has no multi-byte
         // characters here, but the unit must be the one pages use.
         assert_eq!(first.total_chars, book()[0].1.chars().count());
+    }
+
+    // --- One cast, five engines: the same model, expressed in each engine's
+    // own keys. These tests are the place where that mapping is written down.
+
+    const ENGINES: [&str; 6] = [
+        "ZONOS3-Mini",
+        "Qwen3-TTS-12Hz-0.6B-Base",
+        "Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "VoxCPM2",
+        "Audio8-TTS-Realistic",
+        "OuteTTS-1.0-0.6B",
+    ];
+
+    #[test]
+    fn each_engine_is_told_a_voice_in_its_own_keys() {
+        let table: Vec<(&str, Option<&str>, Option<&str>, Option<&str>)> = ENGINES .iter() .map(|e| (*e, transcript_key(e), instruct_key(e), preset_voice_key(e))) .collect();
+        assert_eq!(
+            table,
+            vec![
+                ("ZONOS3-Mini", None, None, None),
+                ("Qwen3-TTS-12Hz-0.6B-Base", Some("ref_text"), Some("instruct"), None),
+                ("Qwen3-TTS-12Hz-1.7B-CustomVoice", Some("ref_text"), Some("instruct"), None),
+                ("VoxCPM2", Some("prompt_text"), Some("voice_description"), None),
+                ("Audio8-TTS-Realistic", Some("ref_text"), None, None),
+                ("OuteTTS-1.0-0.6B", None, None, Some("speaker")),
+            ] );
+        assert_eq!(controls_key("ZONOS3-Mini"), Some("steer"));
+        for engine in ENGINES {
+            if engine != "ZONOS3-Mini" {
+                assert_eq!(controls_key(engine), None, "{engine} has no cursor doses");
+            }
+        }
+    }
+
+    #[test]
+    fn a_retry_on_voxcpm2_feeds_the_transcript_as_prompt_text() {
+        let piece = PieceVoice {
+            voice: None,
+            reference_audio: Some("/clips/voce.wav".into()),
+            transcript: Some("il testo della registrazione".into()),
+            steer: None,
+            instruct: Some("A calm middle-aged male narrator".into()),
+        };
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("ref_text".into(), "the session transcript".into());
+        extra.insert("voice_description".into(), "the book-wide description".into());
+        piece.apply_to(&mut extra, "VoxCPM2", None);
+        assert_eq!(
+            extra.get("prompt_text").map(String::as_str),
+            Some("il testo della registrazione"),
+            "VoxCPM2 reads the transcript under prompt_text: {extra:?}" );
+        assert_eq!(
+            extra.get("voice_description").map(String::as_str),
+            Some("A calm middle-aged male narrator") );
+        assert!(
+            extra.get("instruct").is_none(),
+            "the Qwen key must not appear on VoxCPM2: {extra:?}" );
+    }
+
+    #[test]
+    fn a_retry_on_outetts_restores_the_speaker_profile() {
+        let piece = PieceVoice {
+            voice: Some("it-male-narrator".into()),
+            reference_audio: None,
+            transcript: None,
+            steer: None,
+            instruct: None,
+        };
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("speaker".into(), "en-female-1-neutral".into());
+        piece.apply_to(&mut extra, "OuteTTS-1.0-0.6B", None);
+        assert_eq!(
+            extra.get("speaker").map(String::as_str),
+            Some("it-male-narrator"),
+            "the block comes back with the profile it was spoken with: {extra:?}" );
+    }
+
+    #[test]
+    fn audio8_refuses_a_character_without_the_transcript_of_its_clip() {
+        let dir = temp_book("audio8-no-transcript");
+        let clip = dir.join("voce.wav");
+        std::fs::write(&clip, b"RIFFfake").unwrap();
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "Audio8-TTS-Realistic" },
+            "cast": [
+                { "id": "narratore", "reference_audio": clip.to_string_lossy() }
+            ],
+            "marks": []
+        }));
+        let mut context = ctx("Audio8-TTS-Realistic", None);
+        context.voices = Vec::new();
+        let report = validate(&document, &context);
+        assert!(
+            report.errors.iter().any(|e| e.contains("without its text")),
+            "a clip without a transcript cannot be spoken by Audio8: {:#?}",
+            report.errors );
+
+        // The same character, coming from the archive with its text, is accepted.
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "Audio8-TTS-Realistic" },
+            "cast": [
+                { "id": "narratore", "voice_ref": "narratore-anziano",
+                  "reference_audio": clip.to_string_lossy() }
+            ],
+            "marks": []
+        }));
+        let mut context = ctx("Audio8-TTS-Realistic", None);
+        context.voices = Vec::new();
+        context.archive_transcripts.insert(
+            "narratore-anziano".into(),
+            "Pochi minuti dopo, Richard saliva di corsa".into(), );
+        let report = validate(&document, &context);
+        assert!(
+            !report.errors.iter().any(|e| e.contains("without its text")),
+            "an archived voice carries its transcript: {:#?}",
+            report.errors );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn outetts_wants_a_profile_name_and_not_a_recording() {
+        let dir = temp_book("outetts-cast");
+        let clip = dir.join("voce.wav");
+        std::fs::write(&clip, b"RIFFfake").unwrap();
+        let mut context = ctx("OuteTTS-1.0-0.6B", None);
+        context.voices = vec!["it-male-narrator".into(), "en-female-1-neutral".into()];
+
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "OuteTTS-1.0-0.6B" },
+            "cast": [
+                { "id": "narratore", "reference_audio": clip.to_string_lossy() }
+            ],
+            "marks": []
+        }));
+        let report = validate(&document, &context);
+        assert!(
+            report.errors.iter().any(|e| e.contains("cannot clone at runtime")),
+            "a raw recording is not a voice for OuteTTS: {:#?}",
+            report.errors );
+
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "OuteTTS-1.0-0.6B" },
+            "cast": [
+                { "id": "narratore", "voice": "it-male-narrator" },
+                { "id": "sorella", "voice": "una-voce-inventata" }
+            ],
+            "marks": []
+        }));
+        let report = validate(&document, &context);
+        assert!(
+            report .errors .iter() .any(|e| e.contains("una-voce-inventata")),
+            "a profile that is not on disk is refused with the installed list: {:#?}",
+            report.errors );
+        assert!(
+            report.errors.len() == 1 && report.errors[0].contains("una-voce-inventata"),
+            "only the invented profile is refused: {:#?}",
+            report.errors );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn voxcpm2_takes_a_clip_or_a_description_but_never_a_preset_name() {
+        let dir = temp_book("voxcpm2-cast");
+        let clip = dir.join("voce.wav");
+        std::fs::write(&clip, b"RIFFfake").unwrap();
+        let context = ctx("VoxCPM2", None);
+
+        // A description alone is a voice on Voice Design.
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "VoxCPM2" },
+            "cast": [
+                { "id": "narratore",
+                  "direction": { "instruct": "A calm middle-aged male narrator with a deep voice" } }
+            ],
+            "marks": []
+        }));
+        let report = validate(&document, &context);
+        assert!(
+            !report.errors.iter().any(|e| e.contains("neither a voice")),
+            "a description is a voice on VoxCPM2: {:#?}",
+            report.errors );
+
+        // A preset name is not: this engine has none.
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "VoxCPM2" },
+            "cast": [ { "id": "narratore", "voice": "Ginevra_it_F_1" } ],
+            "marks": []
+        }));
+        let report = validate(&document, &context);
+        assert!(
+            report.errors.iter().any(|e| e.contains("has no preset voices")),
+            "a preset name cannot be honoured by VoxCPM2: {:#?}",
+            report.errors );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

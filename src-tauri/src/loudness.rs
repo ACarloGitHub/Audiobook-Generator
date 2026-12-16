@@ -1,6 +1,6 @@
 //! Level matching across the blocks of one chapter.
 //!
-//! Measured on 2026-12-08 with Carlo's two-voice demo: ZONOS3-Mini keeps the
+//! Measured on a two-voice demo: ZONOS3-Mini keeps the
 //! timbre from block to block, but the mean volume wanders by almost 4 dB while
 //! the peaks stay within 1 dB. A listener hears that as "the mix changed".
 //!
@@ -72,7 +72,7 @@ pub fn measure(samples: &[i16]) -> Level {
 /// Averaging the whole buffer counts pauses as silence and reports a lower
 /// level: two blocks with the same speech but different pauses then look
 /// different, which is exactly the artefact that produced a misleading 4.7 dB
-/// "jump" on 2026-12-08. Frames within 20 dB of the loudest one are kept.
+/// "jump" on. Frames within 20 dB of the loudest one are kept.
 pub fn measure_speech(samples: &[i16], sample_rate: u32) -> Level {
     if samples.is_empty() {
         return Level { rms_dbfs: None, peak_dbfs: None };

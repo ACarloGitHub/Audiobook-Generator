@@ -20,6 +20,6 @@
   ],
   "connectors": [],
   "abbreviations": [],
-  "verified": "2026-12-08",
+  "verified": "",
   "note": "Il thai separa le frasi (non le parole) con spazi e spesso non usa il punto: contano gli spazi e il taglio a confine di carattere. Niente connettivi, che non sarebbero riconoscibili senza confini di parola."
 }

@@ -19,7 +19,7 @@ pub const CURRENT_VERSION: u32 = 1;
 /// The level every block is matched to when the book has no recorded target
 /// yet, in dBFS measured over speech only.
 ///
-/// Measured on 2026-12-08 on an Italian narration paragraph (-21.6 dBFS over
+/// Measured on an Italian narration paragraph (-21.6 dBFS over
 /// speech, peaks stable). It is a listening level, not a property of an engine,
 /// so the same value serves all five: a book keeps its level even if it is
 /// generated again with another engine.

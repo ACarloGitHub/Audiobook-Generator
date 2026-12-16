@@ -95,15 +95,12 @@ impl PluginManager {
             if variant.engine_id == "qwen3tts" {
                 let plugin = crate::plugins::qwen3tts::QwenPlugin::new(
                     qwen_paths.clone(),
-                    &variant.name,
-                );
+                    &variant.name, );
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
-                        variant.name
-                    );
-                    self.plugins
-                        .insert(variant.name.clone(), Arc::new(plugin));
+                        variant.name );
+                    self.plugins .insert(variant.name.clone(), Arc::new(plugin));
                 }
             }
         }
@@ -114,15 +111,12 @@ impl PluginManager {
             if variant.engine_id == "outetts" {
                 let plugin = crate::plugins::outetts::OuteTTSPlugin::new(
                     oute_models_dir.clone(),
-                    &variant.name,
-                );
+                    &variant.name, );
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
-                        variant.name
-                    );
-                    self.plugins
-                        .insert(variant.name.clone(), Arc::new(plugin));
+                        variant.name );
+                    self.plugins .insert(variant.name.clone(), Arc::new(plugin));
                 }
             }
         }
@@ -132,15 +126,12 @@ impl PluginManager {
             if variant.engine_id == "voxcpm2" {
                 let plugin = crate::plugins::voxcpm2::VoxCpm2Plugin::new(
                     vox_paths.clone(),
-                    &variant.name,
-                );
+                    &variant.name, );
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
-                        variant.name
-                    );
-                    self.plugins
-                        .insert(variant.name.clone(), Arc::new(plugin));
+                        variant.name );
+                    self.plugins .insert(variant.name.clone(), Arc::new(plugin));
                 }
             }
         }
@@ -153,10 +144,8 @@ impl PluginManager {
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
-                        variant.name
-                    );
-                    self.plugins
-                        .insert(variant.name.clone(), Arc::new(plugin));
+                        variant.name );
+                    self.plugins .insert(variant.name.clone(), Arc::new(plugin));
                 }
             }
         }
@@ -170,10 +159,8 @@ impl PluginManager {
                 if plugin.is_installed() {
                     eprintln!(
                         "[PluginManager] registering {} (model files present)",
-                        variant.name
-                    );
-                    self.plugins
-                        .insert(variant.name.clone(), Arc::new(plugin));
+                        variant.name );
+                    self.plugins .insert(variant.name.clone(), Arc::new(plugin));
                 }
             }
         }
@@ -199,9 +186,7 @@ impl PluginManager {
         let qwen_voices = qwen_preset_voices();
 
         let models_base = crate::config::paths::models_dir().join("qwen3tts");
-        let tokenizer_path = models_base
-            .join("tokenizer")
-            .join("tokenizer-Q4_K_M.gguf");
+        let tokenizer_path = models_base .join("tokenizer") .join("tokenizer-Q4_K_M.gguf");
 
         for entry in &self.registry {
             if entry.engine_id != "qwen3tts" {
@@ -209,9 +194,7 @@ impl PluginManager {
             }
 
             let variant_dir = models_base.join(&entry.name);
-            let talker_exists = ["talker-Q4_K_M.gguf", "talker-Q8_0.gguf", "talker-BF16.gguf"]
-                .iter()
-                .any(|f| variant_dir.join(f).exists());
+            let talker_exists = ["talker-Q4_K_M.gguf", "talker-Q8_0.gguf", "talker-BF16.gguf"] .iter() .any(|f| variant_dir.join(f).exists());
             let installed = talker_exists && tokenizer_path.exists();
 
             let _config = configs.get(entry.name.as_str());
@@ -223,14 +206,11 @@ impl PluginManager {
             let (display_name, mode_label) = parse_variant_name(&entry.name);
 
             let voices = if entry.name.contains("CustomVoice") {
-                qwen_voices
-                    .iter()
-                    .map(|(id, desc, native)| VoiceDescriptor {
+                qwen_voices .iter() .map(|(id, desc, native)| VoiceDescriptor {
                         id: id.to_string(),
                         display_name: desc.to_string(),
                         language: native.to_string(),
-                    })
-                    .collect()
+                    }) .collect()
             } else {
                 Vec::new()
             };
@@ -258,9 +238,7 @@ impl PluginManager {
 
             let oute_base = crate::config::paths::models_dir().join("outetts");
             let variant_dir = oute_base.join(&entry.name);
-            let backbone_exists = ["backbone-Q4_K_M.gguf", "backbone-Q8_0.gguf"]
-                .iter()
-                .any(|f| variant_dir.join(f).exists());
+            let backbone_exists = ["backbone-Q4_K_M.gguf", "backbone-Q8_0.gguf"] .iter() .any(|f| variant_dir.join(f).exists());
             let dac_exists = oute_base.join("dac").join("decoder.onnx").exists();
             let installed = backbone_exists && dac_exists;
 
@@ -279,7 +257,7 @@ impl PluginManager {
                 ],
                 installed,
                 size_mb: 402 + 100,
-                voices: Vec::new(),
+                voices: outetts_installed_voices(),
             });
         }
 
@@ -294,10 +272,7 @@ impl PluginManager {
             };
             let (acoustic_name, acoustic_size) =
                 voxcpm2_acoustic_file().unwrap_or_else(|| (String::new(), 0));
-            let base_lm_exists = vox_base
-                .join(&quant_file.base_name)
-                .join(&quant_file.filename)
-                .exists();
+            let base_lm_exists = vox_base .join(&quant_file.base_name) .join(&quant_file.filename) .exists();
             let acoustic_exists = vox_base.join("acoustic").join(&acoustic_name).exists();
             let installed = base_lm_exists && acoustic_exists;
 
@@ -327,9 +302,7 @@ impl PluginManager {
             let installed = audio8_base.join(&quant_file.filename).exists()
                 && crate::sidecars::sidecar_binary(
                     "audio8",
-                    if cfg!(windows) { "audiocpp_cli.exe" } else { "audiocpp_cli" },
-                )
-                .is_some();
+                    if cfg!(windows) { "audiocpp_cli.exe" } else { "audiocpp_cli" }, ) .is_some();
 
             out.push(EngineInfo {
                 id: entry.name.clone(),
@@ -355,20 +328,14 @@ impl PluginManager {
             let decoder = zonos_dir.join("zac-keep2.gguf").exists();
             let binary = crate::sidecars::sidecar_binary(
                 "zonos3",
-                if cfg!(windows) { "zonos3-server.exe" } else { "zonos3-server" },
-            )
-            .is_some();
-            let voices: Vec<VoiceDescriptor> = zonos3_voices()
-                .into_iter()
-                .filter(|(_, _, language, clip)| {
+                if cfg!(windows) { "zonos3-server.exe" } else { "zonos3-server" }, ) .is_some();
+            let voices: Vec<VoiceDescriptor> = zonos3_voices() .into_iter() .filter(|(_, _, language, clip)| {
                     zonos_dir.join("voices").join(language).join(clip).exists()
-                })
-                .map(|(id, name, language, _)| VoiceDescriptor {
+                }) .map(|(id, name, language, _)| VoiceDescriptor {
                     id,
                     display_name: name,
                     language,
-                })
-                .collect();
+                }) .collect();
 
             out.push(EngineInfo {
                 id: entry.name.clone(),
@@ -423,11 +390,7 @@ fn read_generation_params(engine_id: &str) -> serde_json::Map<String, serde_json
         return serde_json::Map::new();
     };
 
-    let mut params = engine
-        .get("parameters")
-        .and_then(|p| p.as_object())
-        .cloned()
-        .unwrap_or_default();
+    let mut params = engine .get("parameters") .and_then(|p| p.as_object()) .cloned() .unwrap_or_default();
 
     if let Some(ctx_size) = engine.get("ctx_size") {
         params.insert("ctx_size".to_string(), ctx_size.clone());
@@ -452,14 +415,50 @@ pub fn reference_clip_seconds(engine_id: &str) -> Option<(f64, f64)> {
     Some((min, max))
 }
 
-/// The "complaint -> knob" map the registry declares for an engine, if any.
-///
-/// It answers the question an agent cannot answer by itself: the listener says
-/// "too slow", "too old", "flat", "too dramatic" — which knob moves? The rows
-/// name cursors, parameters or a natural-language instruction, and the ones with
-/// no knob say so instead of inventing one.
-pub fn complaint_map(engine_id: &str) -> Option<serde_json::Value> {
-    registry_engine(engine_id)?.get("complaint_map").cloned()
+/// Measured rows for building a voice with this engine's controls: the doses and
+/// what each one did to pitch, rate, brightness and duration. Objective data only —
+/// no recommendations, which belong to the user's own notes.
+pub fn voice_forge(engine_id: &str) -> Option<serde_json::Value> {
+    registry_engine(engine_id)?.get("voice_forge").cloned()
+}
+
+/// The voice modes the registry declares for an engine, in the order they are
+/// written: what each one needs, in which language, and how it is selected.
+pub fn modes(engine_id: &str) -> Vec<serde_json::Value> {
+    let Some(engine) = registry_engine(engine_id) else {
+        return Vec::new();
+    };
+    engine .get("modes") .and_then(|m| m.as_array()) .cloned() .unwrap_or_default()
+}
+
+/// One entry per model file: id, quantisation, size and download URL as declared
+/// in the registry. Nothing here is a recommendation.
+pub fn variant_choices(engine_id: &str) -> Vec<serde_json::Value> {
+    let Some(engine) = registry_engine(engine_id) else {
+        return Vec::new();
+    };
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for variant in engine.get("variants").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let name = variant.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+        for file in variant.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default() {
+            let quants = file.get("quants").and_then(|q| q.as_object()).cloned().unwrap_or_default();
+            if quants.is_empty() {
+                out.push(serde_json::json!({"id": name, "variant": name, "file": file.get("filename_template")}));
+                continue;
+            }
+            for (quant, spec) in quants {
+                out.push(serde_json::json!({
+                    "id": if quant == "PTQ" { name.clone() } else { format!("{name} {quant}") },
+                    "variant": name,
+                    "quant": quant,
+                    "size_mb": spec.get("size_mb"),
+                    "url": spec.get("url"),
+                }));
+            }
+        }
+    }
+    out.sort_by(|a, b| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")));
+    out
 }
 
 /// Prosody conditioning the engine pins on every request, read-only.
@@ -485,14 +484,10 @@ pub fn startup_params(engine_id: &str) -> serde_json::Map<String, serde_json::Va
     };
     let mut out = serde_json::Map::new();
     for (name, spec) in block {
-        let user_facing = spec
-            .get("type")
-            .and_then(|t| t.as_str())
-            .map(|t| {
+        let user_facing = spec .get("type") .and_then(|t| t.as_str()) .map(|t| {
                 matches!(t, "string" | "int" | "float" | "bool")
                     && spec.get("options").is_some()
-            })
-            .unwrap_or(false);
+            }) .unwrap_or(false);
         if user_facing {
             out.insert(name.clone(), spec.clone());
         }
@@ -507,17 +502,11 @@ fn read_outetts_char_limit() -> u32 {
     let Some(engine) = raw.get("engines").and_then(|e| e.get("outetts")) else {
         return 350;
     };
-    let Some(variant) = engine
-        .get("variants")
-        .and_then(|v| v.as_array())
-        .and_then(|v| v.first())
+    let Some(variant) = engine .get("variants") .and_then(|v| v.as_array()) .and_then(|v| v.first())
     else {
         return 350;
     };
-    variant
-        .get("char_limit_recommended")
-        .and_then(|c| c.as_u64())
-        .unwrap_or(350) as u32
+    variant .get("char_limit_recommended") .and_then(|c| c.as_u64()) .unwrap_or(350) as u32
 }
 
 fn read_voxcpm2_char_limit() -> u32 {
@@ -527,17 +516,11 @@ fn read_voxcpm2_char_limit() -> u32 {
     let Some(engine) = raw.get("engines").and_then(|e| e.get("voxcpm2")) else {
         return 800;
     };
-    let Some(variant) = engine
-        .get("variants")
-        .and_then(|v| v.as_array())
-        .and_then(|v| v.first())
+    let Some(variant) = engine .get("variants") .and_then(|v| v.as_array()) .and_then(|v| v.first())
     else {
         return 800;
     };
-    variant
-        .get("char_limit_recommended")
-        .and_then(|c| c.as_u64())
-        .unwrap_or(800) as u32
+    variant .get("char_limit_recommended") .and_then(|c| c.as_u64()) .unwrap_or(800) as u32
 }
 
 fn voxcpm2_languages() -> Vec<String> {
@@ -545,11 +528,7 @@ fn voxcpm2_languages() -> Vec<String> {
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON) else {
         return langs;
     };
-    if let Some(arr) = raw
-        .get("engines")
-        .and_then(|e| e.get("voxcpm2"))
-        .and_then(|e| e.get("languages"))
-        .and_then(|l| l.as_array())
+    if let Some(arr) = raw .get("engines") .and_then(|e| e.get("voxcpm2")) .and_then(|e| e.get("languages")) .and_then(|l| l.as_array())
     {
         for l in arr {
             if let Some(s) = l.as_str() {
@@ -576,12 +555,7 @@ pub fn voxcpm2_registry_files() -> Vec<VoxQuantFile> {
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON) else {
         return Vec::new();
     };
-    let Some(variant) = raw
-        .get("engines")
-        .and_then(|e| e.get("voxcpm2"))
-        .and_then(|e| e.get("variants"))
-        .and_then(|v| v.as_array())
-        .and_then(|v| v.first())
+    let Some(variant) = raw .get("engines") .and_then(|e| e.get("voxcpm2")) .and_then(|e| e.get("variants")) .and_then(|v| v.as_array()) .and_then(|v| v.first())
     else {
         return Vec::new();
     };
@@ -597,18 +571,12 @@ pub fn voxcpm2_registry_files() -> Vec<VoxQuantFile> {
     let Some(quants) = file.get("quants").and_then(|q| q.as_object()) else {
         return Vec::new();
     };
-    let mut out: Vec<VoxQuantFile> = quants
-        .iter()
-        .map(|(quant, info)| VoxQuantFile {
+    let mut out: Vec<VoxQuantFile> = quants .iter() .map(|(quant, info)| VoxQuantFile {
             base_name: base_name.to_string(),
             quant: quant.clone(),
             filename: template.replace("{quant}", quant),
-            size_mb: info
-                .get("size_mb")
-                .and_then(|s| s.as_u64())
-                .unwrap_or(0) as u32,
-        })
-        .collect();
+            size_mb: info .get("size_mb") .and_then(|s| s.as_u64()) .unwrap_or(0) as u32,
+        }) .collect();
     out.sort_by_key(|f| f.size_mb);
     out
 }
@@ -619,9 +587,7 @@ pub fn voxcpm2_registry_files() -> Vec<VoxQuantFile> {
 /// at that time.
 pub fn voxcpm2_quant_for_engine(engine_id: &str) -> Option<VoxQuantFile> {
     let files = voxcpm2_registry_files();
-    if let Some(f) = files
-        .iter()
-        .find(|f| format!("{} {}", f.base_name, f.quant) == engine_id)
+    if let Some(f) = files .iter() .find(|f| format!("{} {}", f.base_name, f.quant) == engine_id)
     {
         return Some(f.clone());
     }
@@ -634,15 +600,7 @@ pub fn voxcpm2_quant_for_engine(engine_id: &str) -> Option<VoxQuantFile> {
 /// Shared voxcpm2 Acoustic file (filename, size_mb) from engine_registry.json.
 pub fn voxcpm2_acoustic_file() -> Option<(String, u32)> {
     let raw = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON).ok()?;
-    let file = raw
-        .get("engines")?
-        .get("voxcpm2")?
-        .get("shared_files")?
-        .as_array()?
-        .first()?
-        .get("files")?
-        .as_array()?
-        .first()?;
+    let file = raw .get("engines")? .get("voxcpm2")? .get("shared_files")? .as_array()? .first()? .get("files")? .as_array()? .first()?;
     let filename = file.get("filename")?.as_str()?.to_string();
     let size_mb = file.get("size_mb")?.as_u64()? as u32;
     Some((filename, size_mb))
@@ -653,12 +611,7 @@ pub fn audio8_registry_files() -> Vec<VoxQuantFile> {
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON) else {
         return Vec::new();
     };
-    let Some(variant) = raw
-        .get("engines")
-        .and_then(|e| e.get("audio8"))
-        .and_then(|e| e.get("variants"))
-        .and_then(|v| v.as_array())
-        .and_then(|v| v.first())
+    let Some(variant) = raw .get("engines") .and_then(|e| e.get("audio8")) .and_then(|e| e.get("variants")) .and_then(|v| v.as_array()) .and_then(|v| v.first())
     else {
         return Vec::new();
     };
@@ -674,15 +627,12 @@ pub fn audio8_registry_files() -> Vec<VoxQuantFile> {
     let Some(quants) = file.get("quants").and_then(|q| q.as_object()) else {
         return Vec::new();
     };
-    let mut out: Vec<VoxQuantFile> = quants
-        .iter()
-        .map(|(quant, info)| VoxQuantFile {
+    let mut out: Vec<VoxQuantFile> = quants .iter() .map(|(quant, info)| VoxQuantFile {
             base_name: base_name.to_string(),
             quant: quant.clone(),
             filename: template.replace("{quant}", &quant.to_lowercase()),
             size_mb: info.get("size_mb").and_then(|s| s.as_u64()).unwrap_or(0) as u32,
-        })
-        .collect();
+        }) .collect();
     out.sort_by_key(|f| f.size_mb);
     out
 }
@@ -690,9 +640,7 @@ pub fn audio8_registry_files() -> Vec<VoxQuantFile> {
 /// Map an audio8 engine id (e.g. "Audio8-TTS-Realistic Q8_0") to its GGUF.
 pub fn audio8_quant_for_engine(engine_id: &str) -> Option<VoxQuantFile> {
     let files = audio8_registry_files();
-    if let Some(f) = files
-        .iter()
-        .find(|f| format!("{} {}", f.base_name, f.quant) == engine_id)
+    if let Some(f) = files .iter() .find(|f| format!("{} {}", f.base_name, f.quant) == engine_id)
     {
         return Some(f.clone());
     }
@@ -708,31 +656,16 @@ pub fn audio8_languages() -> Vec<String> {
         Ok(v) => v,
         Err(_) => return vec!["Auto".into()],
     };
-    raw.get("engines")
-        .and_then(|e| e.get("audio8"))
-        .and_then(|e| e.get("languages"))
-        .and_then(|l| l.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| s.as_str())
-                .map(|s| s.to_string())
-                .collect()
-        })
-        .unwrap_or_else(|| vec!["Auto".into()])
+    raw.get("engines") .and_then(|e| e.get("audio8")) .and_then(|e| e.get("languages")) .and_then(|l| l.as_array()) .map(|a| {
+            a.iter() .filter_map(|s| s.as_str()) .map(|s| s.to_string()) .collect()
+        }) .unwrap_or_else(|| vec!["Auto".into()])
 }
 
 /// Languages advertised by an engine, read from engine_registry.json.
 fn registry_languages(engine_key: &str) -> Option<Vec<String>> {
     let raw: serde_json::Value = serde_json::from_str(ENGINE_REGISTRY_JSON).ok()?;
-    raw.get("engines")?
-        .get(engine_key)?
-        .get("languages")?
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| s.as_str())
-                .map(|s| s.to_string())
-                .collect()
+    raw.get("engines")? .get(engine_key)? .get("languages")? .as_array() .map(|a| {
+            a.iter() .filter_map(|s| s.as_str()) .map(|s| s.to_string()) .collect()
         })
 }
 
@@ -755,24 +688,40 @@ pub fn qwen_languages() -> Vec<String> {
 /// Official voices that are present on disk, for the Configuration panel.
 pub fn zonos3_installed_voices() -> Vec<VoiceDescriptor> {
     let voices_dir = crate::config::paths::models_dir().join("zonos3").join("voices");
-    zonos3_voices()
-        .into_iter()
-        .filter(|(_, _, language, clip)| voices_dir.join(language).join(clip).exists())
-        .map(|(id, name, language, _)| VoiceDescriptor {
+    zonos3_voices() .into_iter() .filter(|(_, _, language, clip)| voices_dir.join(language).join(clip).exists()) .map(|(id, name, language, _)| VoiceDescriptor {
             id,
             display_name: name,
             language,
-        })
-        .collect()
+        }) .collect()
+}
+
+/// Speaker profiles shipped with OuteTTS that are on disk, one per file in
+/// `models/outetts/speakers/`. The runtime has no cloning: a profile name is the
+/// only way to give this engine a voice, so this list is what the cast and the
+/// Configuration panel can offer. The file stem is the id the engine takes.
+pub fn outetts_installed_voices() -> Vec<VoiceDescriptor> {
+    let speakers_dir = crate::config::paths::models_dir().join("outetts").join("speakers");
+    let Ok(entries) = std::fs::read_dir(&speakers_dir) else {
+        return Vec::new();
+    };
+    let mut voices: Vec<VoiceDescriptor> = entries .filter_map(|entry| entry.ok()) .map(|entry| entry.path()) .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json")) .filter_map(|path| {
+            let id = path.file_stem()?.to_str()?.to_string();
+            // The profile name carries its language first, e.g. `it-male-narrator`.
+            let language = id.split('-').next().unwrap_or("unknown").to_string();
+            Some(VoiceDescriptor {
+                display_name: id.replace('-', " "),
+                id,
+                language,
+            })
+        }) .collect();
+    voices.sort_by(|a, b| a.id.cmp(&b.id));
+    voices
 }
 
 pub fn defaults_for(engine_id: &str) -> EngineDefaults {
     let configs = models::tts_model_config();
     let generation = read_generation_params(engine_id);
-    let chunk_max_chars_ceiling = configs
-        .get(engine_id)
-        .and_then(|c| c.char_limit_max)
-        .map(|v| v as u32);
+    let chunk_max_chars_ceiling = configs .get(engine_id) .and_then(|c| c.char_limit_max) .map(|v| v as u32);
 
     if engine_id.starts_with("Audio8-TTS") {
         return EngineDefaults {
@@ -780,7 +729,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             chunk_strategy: "Character Limit".into(),
             chunk_min_words: None,
             chunk_max_words: None,
-            // Measured 2026-11-01: 400 chars per call is stable; 450 collapses
+            // Measured: 400 chars per call is stable; 450 collapses
             // in one run out of three. Fewer, longer chunks also mean fewer
             // audible seams, so we sit at the ceiling and never above it.
             chunk_max_chars: 400,
@@ -788,8 +737,8 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
-            voice_cloning: true,
-            needs_reference_transcript: true,
+            voice_cloning: configs .get(engine_id) .and_then(|c| c.voice_cloning) .unwrap_or(true),
+            needs_reference_transcript: configs .get(engine_id) .and_then(|c| c.needs_reference_transcript) .unwrap_or(true),
             supported_languages: audio8_languages(),
             voices: Vec::new(),
             generation,
@@ -826,15 +775,19 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
-            voice_cloning: true,
-            needs_reference_transcript: false,
+            // The registry is the truth: this runtime reads a speaker profile and
+            // cannot clone, so a reference recording is not a voice for it.
+            voice_cloning: configs .get(engine_id) .and_then(|c| c.voice_cloning) .unwrap_or(false),
+            needs_reference_transcript: configs .get(engine_id) .and_then(|c| c.needs_reference_transcript) .unwrap_or(false),
             supported_languages: vec![
                 "Auto".into(), "English".into(), "Chinese".into(), "Dutch".into(),
                 "French".into(), "German".into(), "Hungarian".into(), "Italian".into(),
                 "Japanese".into(), "Korean".into(), "Latvian".into(), "Polish".into(),
                 "Russian".into(), "Spanish".into(),
             ],
-            voices: Vec::new(),
+            // The profiles actually on disk: this engine has no cloning, so a
+            // profile is the only voice it can be given.
+            voices: outetts_installed_voices(),
             generation,
         };
     }
@@ -849,13 +802,8 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
             // 1200 is our measured, conservative value; 2000 is the ceiling
             // derived from Zyphra's official 2000-frame (~133 s) budget.
             // Zyphra declares no character limit of its own.
-            chunk_max_chars: config
-                .and_then(|c| c.char_limit_recommended)
-                .unwrap_or(1200) as u32,
-            chunk_max_chars_ceiling: config
-                .and_then(|c| c.char_limit_max)
-                .map(|v| v as u32)
-                .or(Some(2000)),
+            chunk_max_chars: config .and_then(|c| c.char_limit_recommended) .unwrap_or(1200) as u32,
+            chunk_max_chars_ceiling: config .and_then(|c| c.char_limit_max) .map(|v| v as u32) .or(Some(2000)),
             chunk_max_chars_by_lang: HashMap::new(),
             separator: ".".into(),
             replace_guillemets: false,
@@ -870,9 +818,7 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
     }
 
     let config = configs.get(engine_id);
-    let chunk_max_chars = config
-        .and_then(|c| c.char_limit_recommended)
-        .unwrap_or(800) as u32;
+    let chunk_max_chars = config .and_then(|c| c.char_limit_recommended) .unwrap_or(800) as u32;
 
     let separator = config.map(|c| c.separator.clone()).unwrap_or_else(|| ".".into());
     let replace_guillemets = config.map(|c| c.replace_guillemets).unwrap_or(false);
@@ -880,14 +826,11 @@ pub fn defaults_for(engine_id: &str) -> EngineDefaults {
     let needs_ref = config.and_then(|c| c.needs_reference_transcript).unwrap_or(false);
 
     let qwen_voices = qwen_preset_voices();
-    let voices: Vec<VoiceDescriptor> = qwen_voices
-        .iter()
-        .map(|(id, desc, native)| VoiceDescriptor {
+    let voices: Vec<VoiceDescriptor> = qwen_voices .iter() .map(|(id, desc, native)| VoiceDescriptor {
             id: id.to_string(),
             display_name: desc.to_string(),
             language: native.to_string(),
-        })
-        .collect();
+        }) .collect();
 
     EngineDefaults {
         engine_id: engine_id.into(),
@@ -930,27 +873,19 @@ fn qwen_preset_voices() -> Vec<(String, String, String)> {
     // engine_registry.json (mode_specific_params.customvoice.
     // speaker_native_languages). Nothing model-specific is hardcoded here.
     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(ENGINE_REGISTRY_JSON) {
-        if let Some(map) = raw
-            .pointer("/engines/qwen3tts/mode_specific_params/customvoice/speaker_native_languages")
-            .and_then(|m| m.as_object())
+        if let Some(map) = raw .pointer("/engines/qwen3tts/mode_specific_params/customvoice/speaker_native_languages") .and_then(|m| m.as_object())
         {
-            let voices: Vec<(String, String, String)> = map
-                .iter()
-                .map(|(id, val)| {
+            let voices: Vec<(String, String, String)> = map .iter() .map(|(id, val)| {
                     let native = val.as_str().unwrap_or("unknown").to_string();
                     (id.clone(), id.replace('_', " "), native)
-                })
-                .collect();
+                }) .collect();
             if !voices.is_empty() {
                 return voices;
             }
         }
     }
     // Fallback when the registry entry is missing: names only.
-    ["Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"]
-        .iter()
-        .map(|s| (s.to_string(), s.replace('_', " "), "unknown".to_string()))
-        .collect()
+    ["Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"] .iter() .map(|s| (s.to_string(), s.replace('_', " "), "unknown".to_string())) .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -1068,7 +1003,7 @@ mod audio8_registry_tests {
     #[test]
     fn chunk_ceilings_are_the_ones_each_engine_was_validated_for() {
         // The ceiling reaches the UI so the Max Chars field can warn instead of
-        // clamping silently. Values come from config/models.rs. (2026-12-02)
+        // clamping silently. Values come from config/models.rs.
         let qwen = defaults_for("Qwen3-TTS-12Hz-0.6B-CustomVoice");
         assert_eq!(qwen.chunk_max_chars, 800);
         assert_eq!(qwen.chunk_max_chars_ceiling, Some(1000));
@@ -1147,15 +1082,35 @@ mod audio8_registry_tests {
             serde_json::from_str(ENGINE_REGISTRY_JSON).expect("registry must parse");
         let engines = raw.get("engines").and_then(|e| e.as_object()).expect("engines");
         assert!(!engines.contains_key("voxtral"), "voxtral must not be an active engine");
-        let retired = raw
-            .get("retired_engines")
-            .and_then(|e| e.as_object())
-            .expect("retired_engines");
+        let retired = raw .get("retired_engines") .and_then(|e| e.as_object()) .expect("retired_engines");
         let entry = retired.get("voxtral").expect("voxtral must be listed as retired");
         let reason = entry.get("reason").and_then(|r| r.as_str()).unwrap_or_default();
         assert!(
-            reason.contains("CC BY-NC"),
-            "the reason must state the licence that excluded it: {reason}"
-        );
+            reason.to_lowercase().contains("non-commercial"),
+            "the reason must state the licence that excluded it: {reason}" );
     }
+}
+
+/// The user's own complaint map: a file created empty at first use, filled by the
+/// agent that works with that user. It never ships with the app — the app ships no
+/// opinion about how a voice should sound.
+pub fn complaint_map_path() -> PathBuf {
+    crate::config::paths::app_data_dir().join("complaint_map.json")
+}
+
+pub fn load_complaint_map() -> serde_json::Value {
+    let path = complaint_map_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            return value;
+        }
+    }
+    let empty = serde_json::json!({"version": 1, "entries": []});
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&empty).unwrap_or_else(|_| "{}".to_string()), );
+    empty
 }

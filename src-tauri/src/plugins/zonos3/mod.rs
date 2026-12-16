@@ -6,7 +6,7 @@
 //! every official parameter per request (see servers/api/openapi.yaml) and
 //! keeps the model loaded across chunks, which matters for a whole book.
 //!
-//! Facts verified on 2026-12-02 (see engine_registry.json → engines.zonos3):
+//! Facts verified (see engine_registry.json → engines.zonos3):
 //!   * `speaker_mode` must be "embedding": the checkpoint default
 //!     ("reference") needs zac-encoder.gguf + ssl-teacher.gguf (5.5 GB) that
 //!     we deliberately do not ship.
@@ -18,7 +18,7 @@
 //!   * The server applies the official soft limiter at -1 dBFS and writes
 //!     44.1 kHz mono WAV.
 //!   * No `gpu_guard` here: measured 2.7x realtime on a Ryzen 7 5800X, so this
-//!     engine is allowed to run on the CPU (Carlo's decision, 2026-12-02).
+//!     engine is allowed to run on the CPU (project decision).
 
 pub mod plugin;
 

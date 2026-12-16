@@ -257,7 +257,7 @@ mod tests {
             voice: None,
             language: Some("Italian".to_string()),
             extra,
-            generated_at: Some("2026-07-20T10:00:00Z".to_string()),
+            generated_at: Some("T10:00:00Z".to_string()),
             chunker_version: CURRENT_CHUNKER_VERSION,
         });
         state.mark_failed("Cap 1", 5, "hello", "boom");

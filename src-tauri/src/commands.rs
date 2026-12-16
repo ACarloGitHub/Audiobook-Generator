@@ -531,7 +531,7 @@ pub async fn retry_failed_chunks(
         ) {
             retry_voice = piece.voice.clone();
             retry_reference = piece.reference_audio.clone();
-            piece.apply_to(&mut retry_extra, params.reference_audio.as_deref());
+            piece.apply_to(&mut retry_extra, &params.engine_id, params.reference_audio.as_deref());
         }
         let request = SynthesizeRequest {
             text: text.clone(),

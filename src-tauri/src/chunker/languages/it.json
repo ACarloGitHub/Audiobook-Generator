@@ -95,6 +95,6 @@
     "cit",
     "ibid"
   ],
-  "verified": "2026-12-08",
+  "verified": "",
   "note": "Copiato alla lettera dalle costanti che stavano in chunker.rs: il comportamento italiano non cambia."
 }

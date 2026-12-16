@@ -126,15 +126,11 @@ impl OuteTTSPlugin {
             return Ok(p);
         }
         anyhow::bail!(
-            "llama-server not found. It ships inside the installer; reinstall the app or, for development, place it in resources/llama.cpp/."
-        )
+            "llama-server not found. It ships inside the installer; reinstall the app or, for development, place it in resources/llama.cpp/." )
     }
 
     fn binary_dir() -> Result<PathBuf> {
-        Ok(Self::find_llama_server()?
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("cannot get parent"))?
-            .to_path_buf())
+        Ok(Self::find_llama_server()? .parent() .ok_or_else(|| anyhow::anyhow!("cannot get parent"))? .to_path_buf())
     }
 
     fn ensure_server_running(&self) -> Result<()> {
@@ -168,17 +164,7 @@ impl OuteTTSPlugin {
         // DYLD_LIBRARY_PATH on macOS.
         crate::sidecars::apply_loader_path(&mut command, &path_dirs);
 
-        let mut child = command
-            .arg("-m").arg(&model)
-            .arg("--port").arg(OUTE_SERVER_PORT.to_string())
-            .arg("--host").arg("127.0.0.1")
-            .arg("-ngl").arg("999")
-            .arg("--ctx-size").arg(ctx_size.to_string())
-            .arg("--no-webui")
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("failed to spawn llama-server")?;
+        let mut child = command .arg("-m").arg(&model) .arg("--port").arg(OUTE_SERVER_PORT.to_string()) .arg("--host").arg("127.0.0.1") .arg("-ngl").arg("999") .arg("--ctx-size").arg(ctx_size.to_string()) .arg("--no-webui") .stdout(Stdio::null()) .stderr(Stdio::piped()) .spawn() .context("failed to spawn llama-server")?;
         crate::job_object::assign_child(&child);
 
         // Drain stderr in a background thread to prevent pipe buffer
@@ -230,10 +216,7 @@ impl OuteTTSPlugin {
     fn wait_for_server(timeout: Duration) -> bool {
         let start = Instant::now();
         let url = format!("http://127.0.0.1:{}/health", OUTE_SERVER_PORT);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .into();
+        let agent: ureq::Agent = ureq::Agent::config_builder() .timeout_global(Some(Duration::from_secs(5))) .build() .into();
         while start.elapsed() < timeout {
             std::thread::sleep(Duration::from_millis(500));
             if let Ok(resp) = agent.get(&url).call() {
@@ -252,34 +235,18 @@ impl OuteTTSPlugin {
     fn send_completion_streaming(prompt: &str, extra: &std::collections::HashMap<String, String>) -> Result<(Vec<i64>, Vec<i64>)> {
         let url = format!("http://127.0.0.1:{}/completion", OUTE_SERVER_PORT);
 
-        let temperature: f64 = extra.get("temperature")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.4);
-        let top_k: i64 = extra.get("top_k")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(40);
-        let top_p: f64 = extra.get("top_p")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.9);
-        let min_p: f64 = extra.get("min_p")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.05);
-        let rep_pen: f64 = extra.get("repetition_penalty")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1.1);
-        let max_tokens: i64 = extra.get("max_tokens")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(8192);
-        let seed: i64 = extra.get("seed")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(-1);
+        let temperature: f64 = extra.get("temperature") .and_then(|v| v.parse().ok()) .unwrap_or(0.4);
+        let top_k: i64 = extra.get("top_k") .and_then(|v| v.parse().ok()) .unwrap_or(40);
+        let top_p: f64 = extra.get("top_p") .and_then(|v| v.parse().ok()) .unwrap_or(0.9);
+        let min_p: f64 = extra.get("min_p") .and_then(|v| v.parse().ok()) .unwrap_or(0.05);
+        let rep_pen: f64 = extra.get("repetition_penalty") .and_then(|v| v.parse().ok()) .unwrap_or(1.1);
+        let max_tokens: i64 = extra.get("max_tokens") .and_then(|v| v.parse().ok()) .unwrap_or(8192);
+        let seed: i64 = extra.get("seed") .and_then(|v| v.parse().ok()) .unwrap_or(-1);
         // OuteTTS 1.0 requires the repetition penalty on a 64-token recent
         // window; penalising the whole context breaks the model. The value is
         // exposed so it can be restored if a user changes it by mistake, but
         // the default and the warning stay.
-        let repeat_last_n: i64 = extra.get("repeat_last_n")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(64);
+        let repeat_last_n: i64 = extra.get("repeat_last_n") .and_then(|v| v.parse().ok()) .unwrap_or(64);
 
         let body = serde_json::json!({
             "prompt": prompt,
@@ -295,18 +262,10 @@ impl OuteTTSPlugin {
             "stream": true,
         });
 
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(300)))
-            .build()
-            .into();
+        let agent: ureq::Agent = ureq::Agent::config_builder() .http_status_as_error(false) .timeout_global(Some(Duration::from_secs(300))) .build() .into();
 
         let body_str = serde_json::to_string(&body)?;
-        let resp = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .send(&body_str)
-            .context("failed to send completion request")?;
+        let resp = agent .post(&url) .header("Content-Type", "application/json") .send(&body_str) .context("failed to send completion request")?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -366,9 +325,7 @@ impl OuteTTSPlugin {
         }
 
         let environment = ort_environment()?;
-        let mut session = Session::builder(environment)?
-            .commit_from_file(onnx_path)
-            .with_context(|| format!("failed to load DAC ONNX: {}", onnx_path.display()))?;
+        let mut session = Session::builder(environment)? .commit_from_file(onnx_path) .with_context(|| format!("failed to load DAC ONNX: {}", onnx_path.display()))?;
 
         info!("[outetts] DAC ONNX loaded, decoding {} frames in chunks of {}", min_len, DAC_DECODE_CHUNK);
 
@@ -385,10 +342,7 @@ impl OuteTTSPlugin {
             let input_tensor = Tensor::from_array(([1, 2, chunk_len], flat))?;
             let outputs = session.run(ort::inputs![input_tensor])?;
 
-            let first = outputs
-                .iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("DAC produced no output"))?;
+            let first = outputs .iter() .next() .ok_or_else(|| anyhow::anyhow!("DAC produced no output"))?;
             let extracted = first.1.try_extract_tensor::<f32>()?;
             let mut chunk_audio: Vec<f32> = extracted.1.iter().copied().collect();
             apply_fade_in_place(&mut chunk_audio, start == 0, start + DAC_DECODE_CHUNK >= min_len);
@@ -425,25 +379,9 @@ impl OuteTTSPlugin {
         let mut s = text.to_string();
 
         s = s.replace('\u{2026}', "...");
-        s = s.replace('\u{201C}', "\"")
-             .replace('\u{201D}', "\"")
-             .replace('\u{201E}', "\"")
-             .replace('\u{201F}', "\"")
-             .replace('\u{00AB}', "\"")
-             .replace('\u{00BB}', "\"");
-        s = s.replace('\u{2018}', "'")
-             .replace('\u{2019}', "'")
-             .replace('\u{201A}', "'")
-             .replace('\u{201B}', "'")
-             .replace('\u{2039}', "'")
-             .replace('\u{203A}', "'")
-             .replace('\u{0060}', "'")
-             .replace('\u{00B4}', "'");
-        s = s.replace('\u{2013}', "-")
-             .replace('\u{2014}', "-")
-             .replace('\u{2010}', "-")
-             .replace('\u{2011}', "-")
-             .replace('\u{2212}', "-");
+        s = s.replace('\u{201C}', "\"") .replace('\u{201D}', "\"") .replace('\u{201E}', "\"") .replace('\u{201F}', "\"") .replace('\u{00AB}', "\"") .replace('\u{00BB}', "\"");
+        s = s.replace('\u{2018}', "'") .replace('\u{2019}', "'") .replace('\u{201A}', "'") .replace('\u{201B}', "'") .replace('\u{2039}', "'") .replace('\u{203A}', "'") .replace('\u{0060}', "'") .replace('\u{00B4}', "'");
+        s = s.replace('\u{2013}', "-") .replace('\u{2014}', "-") .replace('\u{2010}', "-") .replace('\u{2011}', "-") .replace('\u{2212}', "-");
 
         while s.contains("--") {
             s = s.replace("--", "-");
@@ -479,8 +417,7 @@ impl OuteTTSPlugin {
 
         let mut prompt = format!(
             "<|im_start|>\n<|text_start|>{}<|text_end|>\n<|audio_start|>\n",
-            full_text
-        );
+            full_text );
 
         if let Some(s) = speaker {
             for word in &s.words {
@@ -510,8 +447,7 @@ impl OuteTTSPlugin {
             word.duration,
             word.features.energy,
             word.features.spectral_centroid,
-            word.features.pitch
-        );
+            word.features.pitch );
 
         let min_len = word.c1.len().min(word.c2.len());
         for i in 0..min_len {
@@ -523,10 +459,8 @@ impl OuteTTSPlugin {
     }
 
     fn load_speaker(path: &Path) -> Result<SpeakerProfile> {
-        let data = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read speaker profile: {}", path.display()))?;
-        let profile: SpeakerProfile = serde_json::from_str(&data)
-            .with_context(|| format!("failed to parse speaker profile: {}", path.display()))?;
+        let data = std::fs::read_to_string(path) .with_context(|| format!("failed to read speaker profile: {}", path.display()))?;
+        let profile: SpeakerProfile = serde_json::from_str(&data) .with_context(|| format!("failed to parse speaker profile: {}", path.display()))?;
         Ok(profile)
     }
 
@@ -534,11 +468,8 @@ impl OuteTTSPlugin {
         &self,
         text: &str,
         output_path: &Path,
-        extra: &std::collections::HashMap<String, String>,
-    ) -> Result<()> {
-        let ctx_size: u32 = extra.get("ctx_size")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(8192);
+        extra: &std::collections::HashMap<String, String>, ) -> Result<()> {
+        let ctx_size: u32 = extra.get("ctx_size") .and_then(|v| v.parse().ok()) .unwrap_or(8192);
         self.ensure_server_running_with_ctx(ctx_size)?;
 
         let speaker = if let Some(custom_path) = extra.get("speaker_json") {
@@ -573,20 +504,16 @@ impl OuteTTSPlugin {
             "[outetts] prompt length: {} chars, speaker: {}, words: {}",
             prompt.len(),
             if speaker.is_some() { "yes" } else { "no" },
-            speaker.map(|s| s.words.len()).unwrap_or(0)
-        );
+            speaker.map(|s| s.words.len()).unwrap_or(0) );
 
         let (c1, c2) = match Self::send_completion_streaming(&prompt, extra) {
             Ok(tokens) => tokens,
             Err(e) => {
                 warn!(
-                    "[outetts] completion failed, restarting server and retrying: {e:#}"
-                );
+                    "[outetts] completion failed, restarting server and retrying: {e:#}" );
                 self.stop_server();
-                self.ensure_server_running_with_ctx(ctx_size)
-                    .context("server restart failed after completion error")?;
-                Self::send_completion_streaming(&prompt, extra)
-                    .context("completion failed even after server restart")?
+                self.ensure_server_running_with_ctx(ctx_size) .context("server restart failed after completion error")?;
+                Self::send_completion_streaming(&prompt, extra) .context("completion failed even after server restart")?
             }
         };
 
@@ -620,12 +547,9 @@ fn ort_environment() -> Result<&'static ort::environment::Environment> {
     if let Some(environment) = ENV.get() {
         return Ok(environment);
     }
-    let environment = ort::init()
-        .build()
-        .map_err(|e| anyhow::anyhow!("cannot initialise ONNX Runtime: {e}"))?;
+    let environment = ort::init() .build() .map_err(|e| anyhow::anyhow!("cannot initialise ONNX Runtime: {e}"))?;
     let _ = ENV.set(environment);
-    ENV.get()
-        .ok_or_else(|| anyhow::anyhow!("ONNX Runtime environment unavailable"))
+    ENV.get() .ok_or_else(|| anyhow::anyhow!("ONNX Runtime environment unavailable"))
 }
 
 fn apply_fade_in_place(samples: &mut Vec<f32>, is_first: bool, is_last: bool) {
@@ -670,10 +594,7 @@ pub fn synthesize_book(
     let chapters = crate::input::extract_chapters_from(epub_path)?;
     // Keep only the chapters selected in the Generate panel (None/empty = all).
     let chapters: Vec<_> = match only {
-        Some(titles) if !titles.is_empty() => chapters
-            .into_iter()
-            .filter(|c| titles.iter().any(|t| t == &c.title))
-            .collect(),
+        Some(titles) if !titles.is_empty() => chapters .into_iter() .filter(|c| titles.iter().any(|t| t == &c.title)) .collect(),
         _ => chapters,
     };
     if chapters.is_empty() {
@@ -684,25 +605,28 @@ pub fn synthesize_book(
     // later does not move.
     let loudness_target =
         crate::audio_profile::loudness_target_for(output_dir, &plugin.variant_name);
-    // A book with a cast is still read by one voice on this engine: say it rather
-    // than dropping the characters silently.
-    if crate::direction::cast_path(output_dir).exists() {
+    // Marks, if this book has any: the cast is read once, and every chapter is
+    // cut at its marks. Without a cast this is None and everything below behaves
+    // exactly as before, with the single voice from the caller.
+    let cast = crate::direction::load_plan(output_dir, &crate::config::paths::reference_voices_dir()) .ok() .flatten();
+    if let Some(p) = cast.as_ref() {
         if let Some(cb) = progress.as_deref_mut() {
-            cb("WARN: this book has a cast, but this engine reads with one voice: the characters are ignored");
+            cb(&format!(
+                "Cast found: {} characters, default speaker '{}'",
+                p.speakers.len(),
+                p.default_speaker ));
         }
     }
+    // The profiles actually on disk: this runtime has no cloning, so a name it
+    // does not know cannot become a voice, and a cast that asks for one must be
+    // told rather than silently given the default.
+    let installed_profiles: Vec<String> = crate::plugin_manager::outetts_installed_voices() .into_iter() .map(|v| v.id) .collect();
     // One seed per book: OuteTTS changes prosody between generations, and a
     // random seed per chunk makes the narration drift from chunk to chunk.
     let mut extra_owned = extra.clone();
-    let seed_missing = extra_owned
-        .get("seed")
-        .map(|s| s.trim().is_empty() || s.trim() == "-1")
-        .unwrap_or(true);
+    let seed_missing = extra_owned .get("seed") .map(|s| s.trim().is_empty() || s.trim() == "-1") .unwrap_or(true);
     if seed_missing {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(42);
+        let nanos = std::time::SystemTime::now() .duration_since(std::time::UNIX_EPOCH) .map(|d| d.as_nanos() as u64) .unwrap_or(42);
         let seed = (nanos ^ (nanos >> 32)) % 9_999_999 + 1;
         extra_owned.insert("seed".to_string(), seed.to_string());
         if let Some(cb) = progress.as_deref_mut() {
@@ -742,6 +666,8 @@ pub fn synthesize_book(
     let mut done_count = 0usize;
     let mut failed_count = 0usize;
     let mut rate_guard = crate::audio_check::RateGuard::new();
+    // One warning per character, not per block.
+    let mut warned_speakers: Vec<String> = Vec::new();
 
     for (i, chapter) in chapters.iter().enumerate() {
         if crate::commands::is_stop_requested() {
@@ -754,16 +680,49 @@ pub fn synthesize_book(
         let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
         std::fs::create_dir_all(&chapter_dir)?;
 
-        let chunks = chunker::chunk_text(&chapter.text, max_words, max_chars, language);
+        // One voice per segment: a chapter is cut at its marks, then each
+        // segment is chunked with the usual budget. A piece carries the text and
+        // the character whose profile will speak it.
+        let work: Vec<(String, Option<String>, Option<String>, Option<crate::direction::Direction>)> =
+            match cast.as_ref() {
+                Some(p) => {
+                    let cut = crate::direction::segments(
+                        &chapter.text,
+                        p.marks_for(&chapter.title),
+                        &p.default_speaker, );
+                    let cut = if cut.is_empty() {
+                        vec![crate::direction::Segment {
+                            text: chapter.text.clone(),
+                            speaker: p.default_speaker.clone(),
+                            direction: None,
+                        }]
+                    } else {
+                        cut
+                    };
+                    let mut items = Vec::new();
+                    for segment in cut {
+                        let profile = p.speaker(&segment.speaker).and_then(|s| s.voice.clone());
+                        for piece in chunker::chunk_text(&segment.text, max_words, max_chars, language) {
+                            items.push((piece, Some(segment.speaker.clone()), profile.clone(), None));
+                        }
+                    }
+                    items
+                }
+                None => chunker::chunk_text(&chapter.text, max_words, max_chars, language) .into_iter() .map(|text| (text, None, None, None)) .collect(),
+            };
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!(
                 "Chapter {}/{}: {} ({} chunks)",
-                i + 1, total_chapters, chapter.title, chunks.len()
-            ));
+                i + 1, total_chapters, chapter.title, work.len() ));
         }
 
-        let mut wavs = Vec::with_capacity(chunks.len());
-        for (j, chunk_text) in chunks.iter().enumerate() {
+        let mut pieces = crate::direction::PieceList {
+            version: crate::direction::CURRENT_VERSION,
+            chapter: chapter.title.clone(),
+            pieces: Vec::new(),
+        };
+        let mut wavs = Vec::with_capacity(work.len());
+        for (j, (chunk_text, speaker_id, profile, _direction)) in work.iter().enumerate() {
             if crate::commands::is_stop_requested() {
                 if let Some(cb) = progress.as_deref_mut() {
                     cb("STOP requested — saving recovery state and exiting.");
@@ -779,34 +738,61 @@ pub fn synthesize_book(
                 continue;
             }
 
-            match plugin.synthesize_chunk_internal(chunk_text, &wav_path, extra) {
+            // Voice for this piece: the character's speaker profile. A profile
+            // path set for the whole session is cleared, otherwise it would win
+            // over every character in the cast.
+            let mut chunk_extra = extra.clone();
+            if let (Some(_), Some(id), Some(name)) = (cast.as_ref(), speaker_id.as_ref(), profile.as_ref()) {
+                chunk_extra.insert("speaker".into(), name.clone());
+                chunk_extra.remove("speaker_json");
+                if !installed_profiles.iter().any(|p| p == name)
+                    && !warned_speakers.iter().any(|s| s == id)
+                {
+                    warned_speakers.push(id.clone());
+                    let list = if installed_profiles.is_empty() {
+                        "none is installed".to_string()
+                    } else {
+                        installed_profiles.join(", ")
+                    };
+                    if let Some(cb) = progress.as_deref_mut() {
+                        cb(&format!(
+                            "WARN: '{id}' asks for the profile '{name}', which is not on disk ({list}): the default profile is used" ));
+                    }
+                }
+            }
+            match plugin.synthesize_chunk_internal(chunk_text, &wav_path, &chunk_extra) {
                 Ok(()) => {
-                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path)
-                        .and_then(|secs| {
+                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path) .and_then(|secs| {
                             rate_guard.observe(chunk_text.chars().count(), secs)
                         });
                     if let Some(reason) = suspicion {
                         failed_count += 1;
-                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, chunks.len());
+                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, work.len());
                         if let Some(cb) = progress.as_deref_mut() {
                             cb(&format!(
                                 "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
                                 j + 1,
-                                chunks.len()
-                            ));
+                                work.len() ));
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
                         recovery_state.mark_done(&chapter.title, j);
+                        pieces.pieces.push(crate::direction::Piece {
+                            index: j,
+                            speaker: speaker_id.clone().unwrap_or_default(),
+                            direction: None,
+                            chars: chunk_text.chars().count(),
+                            file: wav_path .file_name() .map(|n| n.to_string_lossy().to_string()),
+                        });
                         wavs.push(wav_path);
                         done_count += 1;
                     }
                 }
                 Err(e) => {
                     failed_count += 1;
-                    warn!("chunk {}/{} failed: {e:#}", j + 1, chunks.len());
+                    warn!("chunk {}/{} failed: {e:#}", j + 1, work.len());
                     if let Some(cb) = progress.as_deref_mut() {
-                        cb(&format!("WARN: chunk {}/{} failed: {}", j + 1, chunks.len(),
+                        cb(&format!("WARN: chunk {}/{} failed: {}", j + 1, work.len(),
                             e.to_string().lines().next().unwrap_or(&e.to_string())));
                     }
                     recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
@@ -814,22 +800,21 @@ pub fn synthesize_book(
             }
         }
 
-        let chapter_failed = recovery_state
-            .failed
-            .get(&chapter.title)
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
+        // The piece list is what lets a retry reproduce the same voice for this
+        // block.
+        if cast.is_some() {
+            if let Err(e) = crate::direction::save_pieces(output_dir, &pieces) {
+                warn!("cannot write the piece list for '{}': {e:#}", chapter.title);
+            }
+        }
+
+        let chapter_failed = recovery_state .failed .get(&chapter.title) .map(|v| !v.is_empty()) .unwrap_or(false);
         if chapter_failed {
-            let n = recovery_state
-                .failed
-                .get(&chapter.title)
-                .map(|v| v.len())
-                .unwrap_or(0);
+            let n = recovery_state .failed .get(&chapter.title) .map(|v| v.len()) .unwrap_or(0);
             if let Some(cb) = progress.as_deref_mut() {
                 cb(&format!(
                     "Merge skipped for '{}': {n} chunk(s) failed. Retry them in Error Recovery, then use Merge All Chunks.",
-                    chapter.title
-                ));
+                    chapter.title ));
             }
         } else if !wavs.is_empty() {
             // Level drift between blocks is audible as "the mix changed". A
@@ -838,8 +823,7 @@ pub fn synthesize_book(
             crate::loudness::match_chapter_blocks(
                 &wavs,
                 loudness_target,
-                &mut progress,
-            );
+                &mut progress, );
             let base = crate::utils::sanitize_filename(&chapter.title);
             match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
                 Ok(path) => {
@@ -847,8 +831,7 @@ pub fn synthesize_book(
                         cb(&format!(
                             "Merged {} chunk(s) into {}",
                             wavs.len(),
-                            path.display()
-                        ));
+                            path.display() ));
                     }
                 }
                 Err(e) => {
@@ -862,8 +845,7 @@ pub fn synthesize_book(
 
         let _ = std::fs::write(
             &recovery_path,
-            serde_json::to_string_pretty(&recovery_state).unwrap_or_else(|_| "{}".to_string()),
-        );
+            serde_json::to_string_pretty(&recovery_state).unwrap_or_else(|_| "{}".to_string()), );
         if let Some(cb) = progress.as_deref_mut() {
             cb(&format!("Chapter {}/{} done", i + 1, total_chapters));
         }
@@ -873,8 +855,7 @@ pub fn synthesize_book(
 
     if let Some(cb) = progress.as_deref_mut() {
         cb(&format!(
-            "Done: {done_count} chunks synthesized, {failed_count} failed across {total_chapters} chapters"
-        ));
+            "Done: {done_count} chunks synthesized, {failed_count} failed across {total_chapters} chapters" ));
     }
     Ok(done_count)
 }
@@ -910,7 +891,18 @@ impl BaseTTSPlugin for OuteTTSPlugin {
         if let Some(parent) = output_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        self.synthesize_chunk_internal(&request.text, output_path, &request.extra)
+        // This engine has no cloning and reads a speaker profile by name, which
+        // travels in `extra["speaker"]`. A voice chosen in the UI or by the
+        // audition round arrives as `request.voice`, so it must be turned into
+        // the key the runtime knows — otherwise the profile is ignored and the
+        // default one speaks.
+        let mut extra = request.extra.clone();
+        if let Some(voice) = request.voice.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            if !extra.contains_key("speaker") && !extra.contains_key("speaker_json") {
+                extra.insert("speaker".into(), voice.to_string());
+            }
+        }
+        self.synthesize_chunk_internal(&request.text, output_path, &extra)
     }
 
     async fn unload(&self, _handle: &EngineHandle) -> Result<()> {

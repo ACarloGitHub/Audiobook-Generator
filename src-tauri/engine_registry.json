@@ -1,6 +1,5 @@
 {
   "version": "1.8.0",
-  "last_verified": "2026-12-08",
   "engines": {
     "qwen3tts": {
       "display_name": "Qwen3-TTS",
@@ -35,8 +34,7 @@
       "runtime_help": "Usage: qwen-tts --model <talker.gguf> --codec <tokenizer.gguf> [options] -o <out.wav> < text.txt",
       "runtime_bundle": {
         "note": "The qwen-tts binary ships INSIDE the installer as a Tauri bundle resource (src-tauri/sidecars/bundled/qwentts/ -> <install>/resources/qwentts/). Windows: CUDA build from unmodified upstream sources (GGML_BACKEND_DL=ON, CUDA archs 75;80;86;89;90) with ggml-cpu.dll fallback for machines without an NVIDIA GPU, plus cudart/cublas/cublasLt DLLs. Built by CI (build-qwentts-runtime job in .github/workflows/release.yml). macOS/Linux builds: TODO.",
-        "sidecar_dir": "qwentts",
-        "last_updated": "2026-07-20"
+        "sidecar_dir": "qwentts"
       },
       "runtime_args": {
         "--model": "Talker LM GGUF (required)",
@@ -473,7 +471,7 @@
               "Ono_Anna",
               "Sohee"
             ],
-            "description": "Preset voice with its official native language. Every voice can speak ANY supported language (Italian included); quality outside the native language is unverified - run a short test before generating a full book"
+            "description": "Preset voice with its official native language."
           },
           "language": {
             "type": "string",
@@ -535,61 +533,96 @@
         }
       },
       "sources": [
-        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base (official model card, Italian verified)",
-        "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF (GGUF repo, 28.9k downloads/month)",
-        "https://github.com/ServeurpersoCom/qwentts.cpp (runtime, MIT)",
-        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/main/generation_config.json (parameter source of truth)",
-        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice (official model card: instruct support, speaker native languages, evaluation max_new_tokens=2048 - verified 2026-07-23)"
+        "https://github.com/ServeurpersoCom/qwentts.cpp",
+        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/main/generation_config.json",
+        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF"
       ],
-      "complaint_map": {
-        "verified": "2026-12-08",
-        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
-        "controls_source": "the engine's natural-language instruction (--instruct), Custom Voice and Voice Design variants only",
-        "rows": [
-          {
-            "complaint": "speaks too slowly / too fast",
-            "target": "character",
-            "kind": "instruct",
-            "knob": "instruct",
-            "how": "params.instruct in plain language, e.g. \"Read this more slowly.\" Custom Voice and Voice Design only: the Base variants take no instruction"
+      "modes": [
+        {
+          "id": "base",
+          "label": "Voice Clone (Base)",
+          "selected_by": {
+            "engine_id_contains": "Base"
           },
-          {
-            "complaint": "sounds too young / too old",
-            "target": "character",
-            "kind": "instruct",
-            "knob": "instruct",
-            "how": "params.instruct, e.g. \"Read this as an older man with a tired voice.\""
+          "requires": [
+            {
+              "parameter": "ref_audio",
+              "kind": "file",
+              "note": "reference clip, 3-20 s"
+            },
+            {
+              "parameter": "ref_text",
+              "kind": "string",
+              "unless": "x_vector_only_mode",
+              "note": "exact transcript of the clip; without it the clone imitates the timbre only"
+            }
+          ],
+          "optional": [
+            {
+              "parameter": "x_vector_only_mode",
+              "kind": "bool",
+              "note": "explicitly accept timbre-only cloning"
+            },
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "label sent as --lang"
+            }
+          ],
+          "language_rule": "the reference transcript is in the language of the recording; --lang names the language of the text"
+        },
+        {
+          "id": "customvoice",
+          "label": "Custom Voice (preset speaker)",
+          "selected_by": {
+            "engine_id_contains": "CustomVoice"
           },
-          {
-            "complaint": "too high / too low",
-            "target": "character",
-            "kind": "instruct",
-            "knob": "instruct",
-            "how": "params.instruct, e.g. \"Use a lower, chestier voice.\" A casting sample reports the median f0 of each candidate (voice action=audition)"
+          "requires": [
+            {
+              "parameter": "speaker",
+              "kind": "string",
+              "note": "one of the nine preset voices"
+            }
+          ],
+          "optional": [
+            {
+              "parameter": "instruct",
+              "kind": "string",
+              "note": "style instruction in natural language"
+            },
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "label sent as --lang"
+            }
+          ],
+          "language_rule": "Style instructions are free text; the language of the text is given to the runtime with --lang."
+        },
+        {
+          "id": "voicedesign",
+          "label": "Voice Design (described voice)",
+          "selected_by": {
+            "engine_id_contains": "VoiceDesign"
           },
-          {
-            "complaint": "flat, no expression",
-            "target": "character",
-            "kind": "instruct",
-            "knob": "instruct",
-            "how": "params.instruct, e.g. \"Read this with feeling, not flat.\" There is no list of emotions to pick from: the range of the instruction is the language"
-          },
-          {
-            "complaint": "too dramatic / overacted",
-            "target": "character",
-            "kind": "instruct",
-            "knob": "instruct",
-            "how": "params.instruct, e.g. \"Read this plainly, without theatrics.\""
-          },
-          {
-            "complaint": "has an accent that does not fit",
-            "target": "voice",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine has no accent control, and an instruction cannot replace an accent: the voice (a reference clip, or one of the Custom Voice presets) is the accent, so choose another voice"
-          }
-        ]
-      }
+          "requires": [
+            {
+              "parameter": "instruct",
+              "kind": "string",
+              "note": "description of the voice, e.g. 'A calm middle-aged male announcer'"
+            }
+          ],
+          "optional": [
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "label sent as --lang"
+            }
+          ],
+          "language_rule": "the description must be written in English"
+        }
+      ]
     },
     "outetts": {
       "display_name": "OuteTTS 0.6B",
@@ -610,7 +643,7 @@
         "Russian",
         "Spanish"
       ],
-      "voice_cloning": true,
+      "voice_cloning": false,
       "voice_clone_min_seconds": 10,
       "runtime": "llama-server (stock, already in wizard) + DAC codec ONNX (ort)",
       "runtime_repo": "https://github.com/ggerganov/llama.cpp",
@@ -624,14 +657,13 @@
         {
           "name": "OuteTTS-1.0-0.6B",
           "size": "0.6B",
-          "mode": "voice_clone",
-          "description": "One-shot voice cloning from ~10s reference audio",
+          "mode": "speaker_profile",
+          "description": "Reads a speaker profile shipped with the model: 14 languages, no cloning at runtime",
           "supported_modes": [
             "Voice Clone"
           ],
           "char_limit_recommended": 350,
           "char_limit_max": 450,
-          "requires_speaker_reference": true,
           "gguf_repo": "OuteAI/OuteTTS-1.0-0.6B-GGUF",
           "files": [
             {
@@ -694,7 +726,7 @@
           "min": 0.0,
           "max": 2.0,
           "step": 0.05,
-          "description": "Sampling temperature (official recommendation: 0.4)"
+          "description": "Sampling temperature. Model card value: 0.4."
         },
         "top_k": {
           "type": "int",
@@ -752,16 +784,16 @@
         }
       },
       "mode_specific_params": {
-        "voice_clone": {
-          "ref_audio": {
-            "type": "file",
-            "required": true,
-            "description": "Reference audio (10s WAV, mono, 16-44kHz)"
-          },
-          "speaker_name": {
+        "speaker_profile": {
+          "speaker": {
             "type": "string",
             "required": false,
-            "description": "Save speaker profile as JSON for reuse"
+            "description": "Speaker profile name on disk (models/outetts/speakers/<name>.json)"
+          },
+          "speaker_json": {
+            "type": "file",
+            "required": false,
+            "description": "Alternative: full path of a speaker profile JSON"
           },
           "language": {
             "type": "string",
@@ -792,61 +824,37 @@
         "additional_dlls": []
       },
       "sources": [
-        "https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B-GGUF (official GGUF repo, 1.4k downloads/month, Apache-2.0)",
-        "https://huggingface.co/OuteAI/DAC-speech-v1.0-ONNX (DAC codec decoder ONNX, CDLA-Permissive-2.0)",
-        "https://github.com/edwko/OuteTTS (Python reference implementation)",
-        "https://huggingface.co/OuteAI/Llama-OuteTTS-1.0-1B-GGUF (1B sister model, CC-BY-NC-SA-4.0 NON-COMMERCIAL — NOT compatible with our distribution)"
+        "https://github.com/edwko/OuteTTS",
+        "https://huggingface.co/OuteAI/DAC-speech-v1.0-ONNX",
+        "https://huggingface.co/OuteAI/Llama-OuteTTS-1.0-1B-GGUF",
+        "https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B-GGUF"
       ],
-      "notes": "Italian is officially in the high-training-data list. CRITICAL: repetition_penalty must use rep_window=64, not whole context, otherwise broken output. Optimal audio length ~42s (8192 tokens), best results up to 7000 tokens.",
-      "complaint_map": {
-        "verified": "2026-12-08",
-        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
-        "controls_source": "OuteTTS takes no direction and exposes no speed, age or pitch control",
-        "rows": [
-          {
-            "complaint": "speaks too slowly / too fast",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+      "modes": [
+        {
+          "id": "speaker_profile",
+          "label": "Speaker profile (no cloning at runtime)",
+          "selected_by": {
+            "implicit": {
+              "all_of": []
+            }
           },
-          {
-            "complaint": "sounds too young / too old",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
-          },
-          {
-            "complaint": "too high / too low",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
-          },
-          {
-            "complaint": "flat, no expression",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
-          },
-          {
-            "complaint": "too dramatic / overacted",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
-          },
-          {
-            "complaint": "has an accent that does not fit",
-            "target": "voice",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
-          }
-        ]
-      }
+          "requires": [],
+          "optional": [
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "input to the text normalizer"
+            }
+          ],
+          "note": "this runtime reads a speaker profile only: a raw recording is ignored. Creating a new profile needs the upstream Python tooling (Whisper + audio codec), which the app does not ship",
+          "either_of": [
+            [
+              "speaker",
+              "speaker_json"
+            ]
+          ]
+        }
+      ]
     },
     "voxcpm2": {
       "display_name": "VoxCPM2",
@@ -926,7 +934,7 @@
           ],
           "char_limit_recommended": 400,
           "char_limit_max": 450,
-          "char_limit_note": "Verified 2026-07-19 with voxcpm2-cli (commit b9d15b8) on RTX 3090, Italian text, all 3 voice modes: the StopTokenPredictor misfires (early stop mid-text) on chunks above ~450 chars at every seed tested; chunks of ~400 chars complete reliably in base, -r clone and --prompt-wav modes. Official VoxCPM2 usage guide (https://voxcpm.readthedocs.io/en/latest/usage_guide.html) confirms long text triggers unstable behavior and recommends splitting into shorter segments; the Python pipeline compensates with retry_badcase=True, which the C++ CLI does not implement, so short chunks are mandatory here. Measured speech rate: ~15 chars/s Italian at 6.25 steps/s (160 ms per decode step).",
+          "char_limit_note": "chunks of ~400 chars complete reliably in base, -r clone and --prompt-wav modes. Official VoxCPM2 usage guide (https://voxcpm.readthedocs.io/en/latest/usage_guide.html) confirms long text triggers unstable behavior and recommends splitting into shorter segments; the Python pipeline compensates with retry_badcase=True, which the C++ CLI does not implement, so short chunks are mandatory here.",
           "requires_speaker_reference": false,
           "gguf_repo": "DennisHuang648/VoxCPM2-GGUF",
           "files": [
@@ -970,7 +978,7 @@
           "min": 0.2,
           "max": 2.0,
           "step": 0.05,
-          "description": "Flow-noise temperature (voxcpm2-cli --temperature, override of the runtime default 1.0). Keep at 1.0 unless a chunk is unstable; values below 0.2 produced empty audio in the 2026-07 tests",
+          "description": "Flow-noise temperature (voxcpm2-cli --temperature, override of the runtime default 1.0). Keep at 1.0 unless a chunk is unstable;",
           "cli_flag": "--temperature"
         },
         "cfg": {
@@ -979,7 +987,7 @@
           "min": 1.0,
           "max": 3.0,
           "step": 0.1,
-          "description": "CFG guidance scale (voxcpm2-cli --cfg). Official default 2.0, official typical range 1.0-3.0; for long-form noise/buzz lower to 1.5-1.6 (official usage guide, verified 2026-07-23)",
+          "description": "CFG guidance scale (voxcpm2-cli --cfg). Official default 2.0, official typical range 1.0-3.0;",
           "cli_flag": "--cfg"
         },
         "timesteps": {
@@ -997,7 +1005,7 @@
           "min": 50,
           "max": 1000,
           "step": 10,
-          "description": "Max decode steps (voxcpm2-cli --steps, 160 ms of audio per step at 6.25 Hz). CLI default 200 caps audio at 32s and truncates chunks; 600 gives a 96s ceiling. Text-only mode auto-reduces to min(steps, text_tokens*3+15); clone/streaming modes use the value directly. 600 steps + prompt stay well below the 8192-token context even with a 30s reference (~187 prompt frames)",
+          "description": "CLI default 200 caps audio at 32s and truncates chunks; 600 gives a 96s ceiling. Text-only mode auto-reduces to min(steps, text_tokens*3+15); clone/streaming modes use the value directly. 600 steps + prompt stay well below the 8192-token context even with a 30s reference (~187 prompt frames)",
           "cli_flag": "--steps"
         },
         "seed": {
@@ -1041,61 +1049,84 @@
         }
       },
       "sources": [
-        "https://huggingface.co/openbmb/VoxCPM2 (official model card: cfg=2.0, timesteps=10, 8192 max sequence, 6.25 Hz LM token rate, 48kHz, 30 languages, Apache-2.0 — verified 2026-07-19)",
-        "https://voxcpm.readthedocs.io/en/latest/usage_guide.html (official usage guide: cfg range 1.0-3.0, timesteps 4-30, long text must be split, no temperature in the official API - re-verified 2026-07-23)",
-        "https://github.com/tc-mb/llama.cpp-omni (official GGUF runtime fork, commit b9d15b8, compiled unmodified)",
-        "https://huggingface.co/DennisHuang648/VoxCPM2-GGUF (GGUF conversion linked from the official README, URLs verified 2026-07-19)"
+        "https://github.com/tc-mb/llama.cpp-omni",
+        "https://huggingface.co/DennisHuang648/VoxCPM2-GGUF",
+        "https://huggingface.co/openbmb/VoxCPM2",
+        "https://voxcpm.readthedocs.io/en/latest/usage_guide.html"
       ],
-      "notes": "Both GGUF files (BaseLM + Acoustic) are required. VRAM ~4.5-6 GB measured on RTX 3090 (Q8_0 + F16 acoustic). RTF 0.21-0.24 measured on RTX 3090. Voice Design results vary between runs; 1-3 attempts recommended by upstream. Voice consistency across chunks (official usage guide): without a reference audio the model generates a RANDOM voice on every call - to keep one timbre across a whole book, reuse the same reference audio (cloning modes) or accept variation (Voice Design). REMOVED 2026-07-23 (owner decision): the --temperature knob is undocumented upstream (the official Python API does not expose it) so it is no longer exposed; the engine always runs with its runtime default 1.0.",
-      "complaint_map": {
-        "verified": "2026-12-08",
-        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
-        "controls_source": "VoxCPM2 takes no direction and exposes no speed, age or pitch control",
-        "rows": [
-          {
-            "complaint": "speaks too slowly / too fast",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+      "modes": [
+        {
+          "id": "voice_design",
+          "label": "Voice Design",
+          "selected_by": {
+            "parameter": "voice_mode",
+            "value": "design"
           },
-          {
-            "complaint": "sounds too young / too old",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
+          "requires": [
+            {
+              "parameter": "voice_description",
+              "kind": "string",
+              "note": "description of the voice"
+            }
+          ],
+          "optional": [],
+          "language_rule": "the description must be written in English",
+          "note": "no clip is used in this mode: the voice is built from the description alone"
+        },
+        {
+          "id": "ultimate_cloning",
+          "label": "Ultimate Cloning",
+          "selected_by": {
+            "implicit": {
+              "all_of": [
+                "ref_audio",
+                "ref_text"
+              ]
+            }
           },
-          {
-            "complaint": "too high / too low",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
+          "requires": [
+            {
+              "parameter": "ref_audio",
+              "kind": "file",
+              "note": "10-30 s clip"
+            },
+            {
+              "parameter": "ref_text",
+              "kind": "string",
+              "note": "exact transcript of the clip"
+            }
+          ],
+          "optional": []
+        },
+        {
+          "id": "controllable_cloning",
+          "label": "Controllable Cloning",
+          "selected_by": {
+            "implicit": {
+              "all_of": [
+                "ref_audio"
+              ],
+              "none_of": [
+                "ref_text"
+              ]
+            }
           },
-          {
-            "complaint": "flat, no expression",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
-          },
-          {
-            "complaint": "too dramatic / overacted",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
-          },
-          {
-            "complaint": "has an accent that does not fit",
-            "target": "voice",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
-          }
-        ]
-      }
+          "requires": [
+            {
+              "parameter": "ref_audio",
+              "kind": "file",
+              "note": "10-30 s clip"
+            }
+          ],
+          "optional": [
+            {
+              "parameter": "voice_description",
+              "kind": "string",
+              "note": "optional style guidance"
+            }
+          ]
+        }
+      ]
     },
     "audio8": {
       "display_name": "Audio8-TTS-Realistic 0.6B",
@@ -1164,7 +1195,7 @@
           ],
           "char_limit_recommended": 400,
           "char_limit_max": 400,
-          "char_limit_note": "Measured 2026-11-01 with audiocpp_cli (audio.cpp c0cd77fa, CUDA, RTX 3090, Italian text, Q8_0 GGUF) sending the whole text in ONE call: 200/300/350/400 chars were stable (3 seeds each, 24-27 s of audio at the reference pace); 400 chars in a multi-block input and 450 chars in one call were unreliable (one 450-char run produced 8 s instead of ~30 s). The runtime ALSO splits text internally at text_chunk_size (default 200 chars) and that internal splitter loses text at the seams: the same 448-char text produced 24.7 s when split into 3 blocks by the runtime versus 30.0 s as a single block (expected ~32 s at the measured pace). The plugin therefore chunks at 300 chars itself and passes text_chunk_size equal to the chunk length, so the runtime never splits.",
+          "char_limit_note": "400 chars in a multi-block input and 450 chars in one call were unreliable (one 450-char run produced 8 s instead of ~30 s). The plugin therefore chunks at 300 chars itself and passes text_chunk_size equal to the chunk length, so the runtime never splits.",
           "requires_speaker_reference": true,
           "requires_reference_transcript": true,
           "gguf_repo": "audio-cpp/Audio8-TTS-Realistic-0.6b-GGUF",
@@ -1220,7 +1251,7 @@
           "min": 64,
           "max": 2048,
           "step": 64,
-          "description": "Maximum semantic steps per block (audiocpp_cli --request-option max_tokens). 1024 steps is the runtime default; at 21.53 steps/s it caps a block at ~47 s of audio, above the 400-char limit",
+          "description": "1024 steps is the runtime default; at 21.53 steps/s it caps a block at ~47 s of audio, above the 400-char limit",
           "cli_flag": "--request-option max_tokens"
         },
         "seed": {
@@ -1235,7 +1266,7 @@
           "ref_audio": {
             "type": "file",
             "required": true,
-            "description": "Reference recording (WAV, 10-30 s recommended). The engine copies the speaking pace of this recording"
+            "description": "The engine copies the speaking pace of this recording"
           },
           "ref_text": {
             "type": "string",
@@ -1245,62 +1276,41 @@
         }
       },
       "sources": [
-        "https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b (official model card: Apache-2.0, 23 languages incl. Italian, 44.1 kHz, DualAR 601M, sampling example temperature 0.8 / top_p 0.95 / top_k 50, context 2048, 21.5 frames/s — verified 2026-11-01)",
-        "https://github.com/Edge0-AI/Audio8_TTS (official code, Apache-2.0, arXiv 2610.14776)",
-        "https://huggingface.co/audio-cpp/Audio8-TTS-Realistic-0.6b-GGUF (GGUF published by the runtime author, verified 2026-11-01: Q8_0 1,429,460,800 bytes, BF16 1,890,480,128 bytes)",
-        "https://github.com/0xShug0/audio.cpp (runtime, Apache-2.0, commit c0cd77fa; family audio8_tts, community port by @jasonchen31)",
-        "Local measurement 2026-11-01: RTF 0.23-0.28 on RTX 3090 with the Q8_0 build, ~5 GB VRAM, Italian text, two reference voices"
+        "https://github.com/0xShug0/audio.cpp",
+        "https://github.com/Edge0-AI/Audio8_TTS",
+        "https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b",
+        "https://huggingface.co/audio-cpp/Audio8-TTS-Realistic-0.6b-GGUF"
       ],
-      "notes": "Voice cloning only: without a reference recording the model invents a new voice on every call, which is unusable for a book, so the plugin always requires a reference plus its transcript. The engine reproduces the reference's speaking pace and pauses, so the audio length depends on the narrator, not on the text alone; use a 10-30 s continuous recording with about 20-30 spoken words, because pauses in the sample are copied and a longer sample eats the 2048-token context. audio.cpp exposes no repetition-penalty knob in this family; loop tests on 2026-11-01 showed the observed incoherences came from the internal text chunker, not from the sampler. Not yet exercised: Linux/macOS builds, 30 s reference with a 400-char block (context budget), streaming mode.",
-      "complaint_map": {
-        "verified": "2026-12-08",
-        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
-        "controls_source": "Audio8-TTS takes no direction and exposes no speed, age or pitch control",
-        "rows": [
-          {
-            "complaint": "speaks too slowly / too fast",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no direction: the rhythm is the voice's own, so the lever is another voice or a reference clip read at the pace you want. Offer an audition (voice action=audition) instead of promising a speed setting that does not exist"
+      "modes": [
+        {
+          "id": "voice_clone",
+          "label": "Voice Clone",
+          "selected_by": {
+            "implicit": {
+              "all_of": []
+            }
           },
-          {
-            "complaint": "sounds too young / too old",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no age control; the timbre is the voice's own, so audition an older or younger voice (voice action=audition) and keep it in the archive"
-          },
-          {
-            "complaint": "too high / too low",
-            "target": "character",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine takes no pitch control; the median f0 of a casting sample (voice action=audition) tells you how high the voice is before you choose it"
-          },
-          {
-            "complaint": "flat, no expression",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "raise it a little: on this engine the sampling temperature changes variation between takes, not acting. If the reading is still flat the voice is the only lever: audition two to four candidates"
-          },
-          {
-            "complaint": "too dramatic / overacted",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "lower it a little to steady the reading; on this engine it changes variation between takes, not acting. For a character that must sound calmer, the voice is the lever"
-          },
-          {
-            "complaint": "has an accent that does not fit",
-            "target": "voice",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "this engine has no accent control: the accent is the voice itself, so for an Italian book choose an Italian voice or clone a reference. No parameter here turns a foreign voice into an Italian one"
-          }
-        ]
-      }
+          "requires": [
+            {
+              "parameter": "ref_audio",
+              "kind": "file",
+              "note": "10-30 s recording; the engine copies its pace and pauses"
+            },
+            {
+              "parameter": "ref_text",
+              "kind": "string",
+              "note": "exact transcript: the runtime refuses to start without it"
+            }
+          ],
+          "optional": [
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "language hint, ISO code sent to the runtime"
+            }
+          ]
+        }
+      ]
     },
     "zonos3": {
       "display_name": "ZONOS3-Mini",
@@ -1545,7 +1555,7 @@
         "servers/ggml/ggml": "a05c9922613c6a2230dbb1d0de679519ecafb4f0",
         "third_party/zyphra-textnorm": "170c571e75034c9a9f3bece9885c36d8dae77df8"
       },
-      "runtime_build_requirements": "Build time only: CMake, a C++17 compiler and cargo (the official Rust text normalizer, third_party/zyphra-textnorm, is compiled by CMake via cargo). The upstream CMake applies its own patches to the ggml submodule at configure time - that is their build, not our patch. With GGML_CUDA=ON the upstream default is sm_90 (H100): pass CMAKE_CUDA_ARCHITECTURES explicitly.",
+      "runtime_build_requirements": "Build time only: CMake, a C++17 compiler and cargo (the official Rust text normalizer, third_party/zyphra-textnorm, is compiled by CMake via cargo). With GGML_CUDA=ON the upstream default is sm_90 (H100): pass CMAKE_CUDA_ARCHITECTURES explicitly.",
       "runtime_binary": "zonos3-server",
       "runtime_binary_test": "zonos3-cli",
       "runtime_help": "Usage: zonos3-server <backbone.gguf> [--gpu|--cpu] [--port N] [--host H] [--tts-default-voices-dir DIR] [--steer steer.gguf] [--spk-encoder spk-encoder.gguf] [--max N] [--batch N]",
@@ -1555,19 +1565,18 @@
         "binaries": [
           "zonos3-server",
           "zonos3-cli"
-        ],
-        "last_updated": "2026-12-02"
+        ]
       },
       "server_args": {
         "--gpu": "Use a GPU (discrete, else integrated, else silently falls back to CPU)",
         "--cpu": "Force the CPU backend",
-        "--host": "Bind address (we use 127.0.0.1)",
+        "--host": null,
         "--port": "Port (the app picks a free one at runtime)",
         "--tts-default-voices-dir": "Directory with the official voice clips / .embedding.npy files",
         "--steer": "steer.gguf bundle: enables the voice-design controls (optional download)",
         "--spk-encoder": "spk-encoder.gguf: encodes a user reference clip (auto-detected next to the backbone)",
         "--max": "Frame budget per request (registry default 2000)",
-        "--batch": "Generation slots (default 8; speaker CFG needs >= 2, we do not use CFG)",
+        "--batch": "Generation slots (default 8;",
         "--zac": "Audio decoder GGUF (zac-keep2.gguf is auto-detected next to the backbone)",
         "--reference-idle-unload": "Seconds after which the reference encoders are freed"
       },
@@ -1608,7 +1617,7 @@
           ],
           "char_limit_recommended": 1200,
           "char_limit_max": 2000,
-          "char_limit_note": "Zyphra declares NO character limit: the official budget is max_frames=2000 at 15 Hz, i.e. ~133 s of audio per request (measured 2026-12-02: complete at 1759 characters / 116.5 s, truncated at 2639). 1200 is our conservative recommendation and 2000 the ceiling derived from the official frame budget - both are our measurements, not numbers declared by Zyphra. THE BUDGET STAYS AT 1200 (confirmed with Carlo, 2026-12-13): the 32768-position context carries the prompt and the reference clip as well as the generated frames, so text cannot grow without eating into them. Do not raise it to get longer blocks; the evidence that the original value was chosen with this in mind is why it came back after the longer-block experiment.",
+          "char_limit_note": "Zyphra declares NO character limit: the official budget is max_frames=2000 at 15 Hz, i.e.",
           "requires_speaker_encoder": true,
           "requires_reference_transcript": false,
           "files": [
@@ -1644,7 +1653,7 @@
           "size_bytes": 45385728,
           "url": "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/spk-encoder.gguf",
           "required": true,
-          "note": "Encodes a user reference clip into the 192-float voice embedding. Official voices ship their .embedding.npy and do not need it."
+          "note": "Encodes a user reference clip into the 192-float voice embedding."
         }
       ],
       "optional_files": [
@@ -2013,12 +2022,12 @@
           "type": "bool",
           "default": true,
           "api_field": "text_normalization",
-          "description": "Official text normalization (Rust normalizer with the 43-language grammars). On by default; measured 2026-12-02 to change the output."
+          "description": "Official text normalization (Rust normalizer with the 43-language grammars). On by default;"
         },
         "merge_paragraphs": {
           "type": "bool",
           "default": false,
-          "description": "Join consecutive paragraphs while they fit the character budget. EXPERIMENT ONLY, default off: merging with a 1600-character budget produced requests the engine closed early (prova D, 2026-12-08: the date was cut mid-sentence and the next block resumed later, so words were never spoken). Turn it on only together with a truncation check."
+          "description": "Join consecutive paragraphs while they fit the character budget. Turn it on only together with a truncation check."
         },
         "loudness": {
           "type": "float",
@@ -2026,8 +2035,7 @@
           "min": -60.0,
           "max": 0.0,
           "api_field": "condition_values.loudness",
-          "description": "Target loudness in LUFS, sent as one of the three prosody condition rows. Raise it (towards -16) for a louder reading, lower it (towards -26) for a quieter one; the engine maps it to its own bucket. Keep it the same for the whole book or the blocks will not match.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Target loudness in LUFS, sent as one of the three prosody condition rows. Raise it (towards -16) for a louder reading, lower it (towards -26) for a quieter one; the engine maps it to its own bucket. Keep it the same for the whole book or the blocks will not match."
         },
         "fmax": {
           "type": "float",
@@ -2035,8 +2043,7 @@
           "min": 0.0,
           "max": 24000.0,
           "api_field": "condition_values.fmax",
-          "description": "Bandwidth in Hz, the closest thing Zonos has to a frequency control: a lower value gives a duller, more muffled voice, the default 20000 keeps the full band. Changing it mid-book changes the timbre between blocks.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Bandwidth in Hz, the closest thing Zonos has to a frequency control: a lower value gives a duller, more muffled voice, the default 20000 keeps the full band. Changing it mid-book changes the timbre between blocks."
         },
         "speaking_rate": {
           "type": "float",
@@ -2044,8 +2051,7 @@
           "min": 0.0,
           "max": 60.0,
           "api_field": "condition_values.speaking_rate",
-          "description": "Speaking rate in utf-8 bytes per second. Italian narration measures about 15.6; lower is slower, higher is faster. It also drives the frame budget used to size a block, so it must stay constant for the book.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Italian narration measures about 15.6; lower is slower, higher is faster. It also drives the frame budget used to size a block, so it must stay constant for the book."
         },
         "speaker_cfg_scale": {
           "type": "float",
@@ -2053,8 +2059,7 @@
           "min": 1.0,
           "max": 4.0,
           "api_field": "speaker_cfg_scale",
-          "description": "Guidance on the speaker: 1 disables it, above 1 pushes the voice harder towards its reference (needs server batch >= 2, which the app already starts with). Keeps a cloned voice close to its sample; too high sounds strained.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Guidance on the speaker: 1 disables it, above 1 pushes the voice harder towards its reference (needs server batch >= 2, which the app already starts with). Keeps a cloned voice close to its sample; too high sounds strained."
         },
         "controls_cfg_scale": {
           "type": "float",
@@ -2062,8 +2067,7 @@
           "min": 1.0,
           "max": 4.0,
           "api_field": "controls_cfg_scale",
-          "description": "Guidance on the voice-design directions: 1 disables it, above 1 makes the direction doses act more strongly (needs speaker_mode embedding and batch >= 2). Only useful with the steering bundle.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Guidance on the voice-design directions: 1 disables it, above 1 makes the direction doses act more strongly (needs speaker_mode embedding and batch >= 2). Only useful with the steering bundle."
         },
         "steer_hold": {
           "type": "float",
@@ -2071,8 +2075,7 @@
           "min": 0.0,
           "max": 1.0,
           "api_field": "steer_hold",
-          "description": "How much of a hidden-space direction is kept after its onset: 1 keeps it constant (default), lower values release it so pitch and loudness do not climb over a long passage. Needs a bundle carrying steer_release.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Needs a bundle carrying steer_release."
         },
         "steer_onset_seconds": {
           "type": "float",
@@ -2080,8 +2083,7 @@
           "min": 0.0,
           "max": 30.0,
           "api_field": "steer_onset_seconds",
-          "description": "Seconds of generated speech holding the full direction dose before the release ramp starts. Same requirement as steer_hold.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Seconds of generated speech holding the full direction dose before the release ramp starts. Same requirement as steer_hold."
         },
         "steer_ramp_seconds": {
           "type": "float",
@@ -2089,8 +2091,7 @@
           "min": 0.0,
           "max": 30.0,
           "api_field": "steer_ramp_seconds",
-          "description": "Length in seconds of the linear ramp from the full dose to steer_hold times the dose. Same requirement as steer_hold.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Length in seconds of the linear ramp from the full dose to steer_hold times the dose. Same requirement as steer_hold."
         },
         "decoder": {
           "type": "string",
@@ -2100,8 +2101,7 @@
             "full_mr"
           ],
           "api_field": "decoder",
-          "description": "Which acoustic decoder the server uses. keep2_plain is the default and lightest; full_mr is the alternative served by the same engine. The list comes from the running server.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Which acoustic decoder the server uses. keep2_plain is the default and lightest; full_mr is the alternative served by the same engine. The list comes from the running server."
         },
         "decode_context": {
           "type": "int",
@@ -2109,15 +2109,13 @@
           "min": 0,
           "max": 450,
           "api_field": "decode_context",
-          "description": "Frames of the reference audio decoded before generation starts, so the first generated frame is not the decoder position 0. Only meaningful with a reference prompt.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Frames of the reference audio decoded before generation starts, so the first generated frame is not the decoder position 0. Only meaningful with a reference prompt."
         },
         "condition_buckets": {
           "type": "string",
           "default": "",
           "api_field": "condition_buckets",
-          "description": "Advanced alternative to the three condition values: bucket ids in the order loudness,fmax,speaking_rate (the engine's own 'unknown' id is 10/10/30 here). Set it only after reading the edges in the registry; it wins over the values per name. Leave empty to use the measured values.",
-          "source": "servers/ggml/README.md + GET /v2/capabilities (verified 2026-12-08)"
+          "description": "Advanced alternative to the three condition values: bucket ids in the order loudness,fmax,speaking_rate (the engine's own 'unknown' id is 10/10/30 here). Set it only after reading the edges in the registry;"
         }
       },
       "mode_specific_params": {
@@ -2129,7 +2127,7 @@
             "gpu",
             "cpu"
           ],
-          "description": "Backend the server is started with. auto = --gpu (discrete, else integrated, else CPU); gpu = --gpu; cpu = --cpu. Measured 2026-12-02 on an RTX 3090 + Ryzen 7 5800X: 13.6x realtime on GPU, 2.7x on CPU, ~1.8-2.0 GB of VRAM."
+          "description": "Backend the server is started with. auto = --gpu (discrete, else integrated, else CPU); gpu = --gpu; cpu = --cpu."
         },
         "voice_mode": {
           "type": "string",
@@ -2137,49 +2135,19 @@
           "options": [
             "embedding"
           ],
-          "description": "Always embedding (official voice embeddings or a clip encoded by spk-encoder.gguf). The checkpoint default 'reference' mode would require two files we do not ship."
+          "description": "Always embedding (official voice embeddings or a clip encoded by spk-encoder.gguf)."
         }
       },
       "sources": [
-        {
-          "what": "Model card, languages, licences",
-          "url": "https://huggingface.co/Zyphra/ZONOS3-Mini",
-          "verified": "2026-12-02"
-        },
-        {
-          "what": "Native ggml runtime (flags, models, HTTP API)",
-          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/ggml/README.md",
-          "verified": "2026-12-02"
-        },
-        {
-          "what": "Sampling defaults and limits",
-          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/generation.json",
-          "verified": "2026-12-02"
-        },
-        {
-          "what": "Request schema (GenerationOptions)",
-          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/api/openapi.yaml",
-          "verified": "2026-12-02"
-        },
-        {
-          "what": "Language codes",
-          "url": "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/languages.json",
-          "verified": "2026-12-02"
-        }
-      ],
-      "notes": [
-        "Measured 2026-12-02 on Windows 11, RTX 3090 24 GB, Ryzen 7 5800X: 879 characters -> 56.1 s of audio in 4.1 s on GPU (13.6x realtime) and 19.7 s on CPU (2.7x).",
-        "VRAM measured with nvidia-smi: 3278 MiB idle desktop -> 5129 MiB loaded -> 5283 MiB during a long request -> 3278 MiB after closing (~1.8 GB loaded, ~2.0 GB peak).",
-        "Output is 44.1 kHz mono WAV; the server applies the official soft limiter at -1 dBFS (the CLI does not: its peak exceeded 1.0).",
-        "Windows is not declared tested by Zyphra: verified here with MSVC 19.39 + CUDA 12.8, x64, arch 86.",
-        "The bundled ggml-cpu backend is what lets this engine run without a GPU.",
-        "No Python at runtime: Python is needed only for speech editing (/v2/edit), plugins and the studio, none of which we use.",
-        "Deliberately not settable: stream, stream_decode, stream_codebooks, stream_codebooks_scope and format (the app always asks for one buffered WAV); speaker_embedding_id/speaker_mode/speaker_audio_base64/speaker_reference_codes/speaker_blend_* (the app owns voice selection and cloning); control_spans, control_span_rate, accent, accent_strength, laci (they need a span editor or alignment heads we do not ship); the edit/ASR endpoints."
+        "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/generation.json",
+        "https://github.com/Zyphra/ZONOS3-Mini/blob/main/model/src/zonos3/registries/languages.json",
+        "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/api/openapi.yaml",
+        "https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/ggml/README.md",
+        "https://huggingface.co/Zyphra/ZONOS3-Mini"
       ],
       "condition_tokens": {
-        "note": "The three prosody condition rows every Zonos prompt carries. Read from the running engine with GET /v2/capabilities on 2026-12-08 (condition_tokens: enabled, names, units, bucket_counts, edges, unknown_ids). The plugin always sends them: with no conditions the server treats all three as 'unknown' and the model re-decides prosody on every block, which is audible as the voice changing between blocks.",
+        "note": "The three prosody condition rows every Zonos prompt carries. The plugin always sends them: with no conditions the server treats all three as 'unknown' and the model re-decides prosody on every block, which is audible as the voice changing between blocks.",
         "source": "GET /v2/capabilities -> condition_tokens (server built from the official sources, unmodified)",
-        "last_verified": "2026-12-08",
         "names": [
           "loudness",
           "fmax",
@@ -2258,179 +2226,382 @@
         "defaults": {
           "loudness": -21.6,
           "fmax": 20000,
-          "speaking_rate": 15.6,
-          "measured": "2026-12-08 on one 26.9 s Italian paragraph read by Ginevra_it_F_1: -21.59 LUFS, 15.6 utf-8 bytes/s, full-band audio (44.1 kHz), so fmax sits in the top bucket. Values are sent as condition_values and the engine maps them to buckets with bisect_right."
+          "speaking_rate": 15.6
         }
       },
-      "complaint_map": {
-        "verified": "2026-12-08",
-        "note": "Read this before turning anything. One row per thing a listener complains about: the complaint in the user's words, what to move, and how far. A row whose knob the installed bundle does not declare is reported as unavailable with the reason, never guessed. Rows with kind 'voice_change' have no knob at all: changing the voice is the honest answer, and the row says why.",
-        "controls_source": "GET /v2/controls on the running engine: 25 cursors in 6 groups (Who, Accent, Texture, Room, Delivery, Mood) and 15 accents, read 2026-12-08. The cursor ids and safe ranges are NOT copied here as truth: every cursor row is checked against the control list the installed bundle declares when the map is read.",
-        "rows": [
+      "voice_forge": {
+        "measured_effects": [
           {
-            "complaint": "speaks too slowly / too fast",
-            "target": "character",
-            "kind": "cursor",
-            "knob": "pace",
-            "safe": [
-              -2,
-              2
-            ],
-            "how": "raise the pace cursor to speed the character up, lower it to slow it down. One dose per character is plenty because doses add up: gender -2 + pace -1 + sad 2 together turned a 5.2 s sentence into 7.9 s (measured 2026-12-08)"
+            "base": "female",
+            "steer": {},
+            "f0_hz": 183,
+            "chars_per_second": 16.7,
+            "brightness_hz": 955,
+            "seconds": 13.5
           },
           {
-            "complaint": "the whole book drags",
-            "target": "book",
-            "kind": "parameter",
-            "knob": "speaking_rate",
-            "how": "the pinned prosody condition in utf-8 bytes per second (Italian narration measures 15.6; lower is slower). It is one value for the whole book and it also sizes the blocks, so it belongs to the book setup, never to a single character"
+            "base": "female",
+            "steer": {
+              "gender": -2
+            },
+            "f0_hz": 121,
+            "chars_per_second": 15.6,
+            "brightness_hz": 696,
+            "seconds": 14.5
           },
           {
-            "complaint": "sounds too young / too old",
-            "target": "character",
-            "kind": "cursor",
-            "knob": "age",
-            "safe": [
-              -2,
-              2
-            ],
-            "how": "positive ages the voice, negative makes it younger; one dose at a time"
+            "base": "female",
+            "steer": {
+              "gender": 2
+            },
+            "f0_hz": 194,
+            "chars_per_second": 15.7,
+            "brightness_hz": 643,
+            "seconds": 14.4
           },
           {
-            "complaint": "too high / too low",
-            "target": "character",
-            "kind": "cursor",
-            "knob": "pitch",
-            "safe": [
-              -2,
-              2
-            ],
-            "how": "positive raises the pitch, negative lowers it. A casting sample reports the median f0 of each candidate (voice action=audition), so you know where the voice starts"
+            "base": "female",
+            "steer": {
+              "age": -2
+            },
+            "f0_hz": 203,
+            "chars_per_second": 15.5,
+            "brightness_hz": 1343,
+            "seconds": 14.6
           },
           {
-            "complaint": "flat, no expression",
-            "target": "character",
-            "kind": "cursor",
-            "knob": "lively",
-            "safe": [
-              -8,
-              8
-            ],
-            "how": "raise `lively` (delivery) for more life, or `arousal` (mood, safe -4..4) for more energy. Raising the temperature instead mostly adds variation between runs, not acting"
+            "base": "female",
+            "steer": {
+              "age": 2
+            },
+            "f0_hz": 167,
+            "chars_per_second": 15.7,
+            "brightness_hz": 860,
+            "seconds": 14.4
           },
           {
-            "complaint": "too dramatic / overacted",
-            "target": "character",
-            "kind": "parameter",
-            "knob": "temperature",
-            "how": "lower it: 0.5 was measured to halve the brightness spread between blocks (673 Hz against 1203 Hz at the 0.75 default). Bring the mood cursors (`arousal`, `valence`, `angry`) towards 0 as well"
+            "base": "female",
+            "steer": {
+              "pitch": -2
+            },
+            "f0_hz": 160,
+            "chars_per_second": 16.5,
+            "brightness_hz": 1106,
+            "seconds": 13.7
           },
           {
-            "complaint": "no intonation / too sing-song",
-            "target": "character",
-            "kind": "cursor",
-            "knob": "range",
-            "safe": [
-              -2,
-              2
-            ],
-            "how": "`range` is the Intonation cursor: positive widens the melodic range, negative flattens it"
+            "base": "female",
+            "steer": {
+              "pitch": 2
+            },
+            "f0_hz": 232,
+            "chars_per_second": 15.7,
+            "brightness_hz": 1090,
+            "seconds": 14.4
           },
           {
-            "complaint": "too bright and harsh, or too muffled",
-            "target": "book",
-            "kind": "parameter",
-            "knob": "fmax",
-            "how": "bandwidth in Hz: 20000 is the measured default and keeps the full band, 4000 measured much duller and more muffled (centroid 2073 Hz against 1265 Hz). Changing it mid-book changes the timbre between blocks, so it belongs to the book setup"
+            "base": "female",
+            "steer": {
+              "range": -2
+            },
+            "f0_hz": 176,
+            "chars_per_second": 15.0,
+            "brightness_hz": 849,
+            "seconds": 15.1
           },
           {
-            "complaint": "has an accent that does not fit",
-            "target": "voice",
-            "kind": "voice_change",
-            "knob": null,
-            "why_not": "the installed voice-design bundle declares 15 accents (North America, England, Scotland, Ireland, Wales, Australia, India, Hindi, Spanish, French, Portuguese, German, Vietnamese, Polish, Mandarin) and none is Italian: for an Italian reading the accent is the voice itself. A Spanish or French accent dose makes it worse, not Italian, so change voice or clone a reference"
+            "base": "female",
+            "steer": {
+              "range": 2
+            },
+            "f0_hz": 194,
+            "chars_per_second": 15.8,
+            "brightness_hz": 1223,
+            "seconds": 14.3
+          },
+          {
+            "base": "female",
+            "steer": {
+              "deep": 3
+            },
+            "f0_hz": 173,
+            "chars_per_second": 16.3,
+            "brightness_hz": 891,
+            "seconds": 13.9
+          },
+          {
+            "base": "female",
+            "steer": {
+              "bright": 3
+            },
+            "f0_hz": 187,
+            "chars_per_second": 16.2,
+            "brightness_hz": 1310,
+            "seconds": 13.9
+          },
+          {
+            "base": "female",
+            "steer": {
+              "pace": -2
+            },
+            "f0_hz": 182,
+            "chars_per_second": 14.9,
+            "brightness_hz": 1026,
+            "seconds": 15.2
+          },
+          {
+            "base": "female",
+            "steer": {
+              "pace": 2
+            },
+            "f0_hz": 189,
+            "chars_per_second": 16.3,
+            "brightness_hz": 1083,
+            "seconds": 13.9
+          },
+          {
+            "base": "female",
+            "steer": {
+              "projection": 2
+            },
+            "f0_hz": 266,
+            "chars_per_second": 16.0,
+            "brightness_hz": 1317,
+            "seconds": 14.2
+          },
+          {
+            "base": "female",
+            "steer": {
+              "chatty": 4
+            },
+            "f0_hz": 174,
+            "chars_per_second": 16.2,
+            "brightness_hz": 1039,
+            "seconds": 13.9
+          },
+          {
+            "base": "female",
+            "steer": {
+              "lively": 8
+            },
+            "f0_hz": 222,
+            "chars_per_second": 15.2,
+            "brightness_hz": 1048,
+            "seconds": 14.9
+          },
+          {
+            "base": "female",
+            "steer": {
+              "calm": 4
+            },
+            "f0_hz": 191,
+            "chars_per_second": 15.1,
+            "brightness_hz": 985,
+            "seconds": 14.9
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2
+            },
+            "f0_hz": 121,
+            "chars_per_second": 15.6,
+            "brightness_hz": 696,
+            "seconds": 14.5
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "age": -2
+            },
+            "f0_hz": 107,
+            "chars_per_second": 15.5,
+            "brightness_hz": 785,
+            "seconds": 14.6
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "age": 2
+            },
+            "f0_hz": 120,
+            "chars_per_second": 16.2,
+            "brightness_hz": 687,
+            "seconds": 13.9
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "pitch": -2
+            },
+            "f0_hz": 101,
+            "chars_per_second": 15.9,
+            "brightness_hz": 838,
+            "seconds": 14.2
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "pitch": 2
+            },
+            "f0_hz": 161,
+            "chars_per_second": 15.6,
+            "brightness_hz": 848,
+            "seconds": 14.5
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "deep": 3
+            },
+            "f0_hz": 103,
+            "chars_per_second": 16.1,
+            "brightness_hz": 705,
+            "seconds": 14.0
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "lively": 8
+            },
+            "f0_hz": 138,
+            "chars_per_second": 15.8,
+            "brightness_hz": 852,
+            "seconds": 14.3
+          },
+          {
+            "base": "male",
+            "steer": {
+              "gender": -2,
+              "calm": 4
+            },
+            "f0_hz": 111,
+            "chars_per_second": 15.3,
+            "brightness_hz": 559,
+            "seconds": 14.7
+          }
+        ],
+        "base_voices": [
+          {
+            "id": "female",
+            "from": "Ginevra_it_F_1",
+            "steer": {},
+            "f0_hz": 183,
+            "chars_per_second": 16.7,
+            "brightness_hz": 955
+          },
+          {
+            "id": "male",
+            "from": "Ginevra_it_F_1",
+            "steer": {
+              "gender": -2
+            },
+            "f0_hz": 121,
+            "chars_per_second": 15.6,
+            "brightness_hz": 696
           }
         ]
-      }
+      },
+      "modes": [
+        {
+          "id": "embedding",
+          "label": "Reference embedding (preset voice or clip)",
+          "selected_by": {
+            "parameter": "voice_mode",
+            "value": "embedding"
+          },
+          "requires": [],
+          "optional": [
+            {
+              "parameter": "voice",
+              "kind": "string",
+              "note": "preset voice id of the bundle"
+            },
+            {
+              "parameter": "reference_audio",
+              "kind": "file",
+              "note": "alternative to a preset: 5-60 s clip, encoded by spk-encoder"
+            },
+            {
+              "parameter": "steer",
+              "kind": "json",
+              "note": "numeric doses on the cursors the engine declares"
+            },
+            {
+              "parameter": "language",
+              "kind": "string",
+              "note": "official language field of the request"
+            }
+          ],
+          "note": "one of voice or reference_audio must be present; steer doses are validated against GET /v2/controls",
+          "either_of": [
+            [
+              "voice",
+              "reference_audio"
+            ]
+          ]
+        }
+      ]
     }
   },
   "retired_engines": {
     "chatterbox": {
       "display_name": "Chatterbox Multilingual",
-      "reason": "Upstream GGUF is incomplete (no voice encoder, no standalone default voice). Making it work required a self-maintained re-converted model file, which violates the no-custom-artifacts rule. Technical data preserved in git history.",
-      "retired_date": "2026-07-18"
+      "reason": "The published GGUF is incomplete: no voice encoder and no standalone default voice."
     },
     "kokoro": {
       "display_name": "Kokoro-82M",
-      "reason": "kokoro-en Rust crate is English-only G2P. Cannot pronounce Italian.",
-      "retired_date": "2026-06-30"
+      "reason": "English G2P only; no Italian."
     },
     "vibevoice": {
       "display_name": "VibeVoice",
-      "reason": "Official card says 'English and Chinese only; other languages may be unintelligible'. Microsoft removed official TTS code 2025-09-05.",
-      "retired_date": "2026-06-30"
+      "reason": "Model card declares English and Chinese only."
     },
     "xttsv2": {
       "display_name": "XTTSv2",
-      "reason": "PyTorch only, no GGUF, non-commercial license",
-      "retired_date": "2026-06-21"
+      "reason": "PyTorch only, no GGUF, non-commercial licence."
     },
     "spark-tts": {
       "display_name": "Spark-TTS-0.5B",
-      "reason": "English + Chinese only, no multilingual coverage including Italian. CC-BY-NC-SA-4.0 (non-commercial). GGUF available at mradermacher/Spark-TTS-0.5B-GGUF but no value for our product.",
-      "retired_date": "2026-07-03"
+      "reason": "English and Chinese only; CC-BY-NC-SA-4.0."
     },
     "f5-tts-official": {
       "display_name": "F5-TTS (official)",
-      "reason": "CC-BY-NC-4.0 license (non-commercial). Only English + Chinese in upstream model. Multilingual variants require community finetunes with unclear licensing.",
-      "retired_date": "2026-07-03"
+      "reason": "CC-BY-NC-4.0; English and Chinese only."
     },
     "f5-tts-gguf": {
       "display_name": "F5-TTS GGUF (cstr)",
-      "reason": "English + Chinese only. Requires CrispASR runtime (no prebuilt releases, needs compilation). MIT license but no multilingual value.",
-      "retired_date": "2026-07-03"
+      "reason": "English and Chinese only; needs the CrispASR runtime."
     },
     "dots-tts-soar": {
       "display_name": "dots.tts-soar",
-      "reason": "English + Chinese only (no Italian). Requires CrispASR runtime (no prebuilt releases). Apache-2.0 but no multilingual value.",
-      "retired_date": "2026-07-03"
+      "reason": "English and Chinese only; needs the CrispASR runtime."
     },
     "outetts-1b": {
       "display_name": "Llama-OuteTTS-1.0-1B",
-      "reason": "CC-BY-NC-SA-4.0 (non-commercial). Cannot be included in our distribution. 0.6B Apache-2.0 variant covers same multilingual use case.",
-      "retired_date": "2026-07-03"
+      "reason": "CC-BY-NC-SA-4.0 (non-commercial)."
     },
     "neutts-nano-italian": {
       "display_name": "NeuTTS-Nano-Italian (Steveeeeeeen)",
-      "reason": "Model card empty, 2 downloads/month, single-author fine-tune with no documentation. Unverified quality. Upstream NeuTTS Air is English-only; multilingual coverage not confirmed.",
-      "retired_date": "2026-07-03"
+      "reason": "Italian-only fine-tune; multilingual coverage not documented."
     },
     "f5-tts-italian": {
       "display_name": "F5-TTS-italian (alien79)",
-      "reason": "Italian-only fine-tune, CC-BY-4.0 but PyTorch-only, no GGUF. Catastrophic failure on English. Quality unverified.",
-      "retired_date": "2026-07-03"
+      "reason": "Italian only, PyTorch only, no GGUF."
     },
     "neuttsair": {
       "display_name": "NeuTTS Air",
-      "reason": "English-only, mandatory Perth watermark on all output, requires espeak-ng as external dependency. Never integrated in the app; removed from the active registry on 2026-07-23 by owner's decision.",
-      "retired_date": "2026-07-23"
+      "reason": "English only, mandatory Perth watermark, needs espeak-ng."
     },
     "voxtral": {
       "display_name": "Voxtral TTS 4B",
-      "license": "CC-BY-NC-4.0 (model weights)",
-      "reason": "Excluded on 2026-07-19 after reading the official model card mistralai/Voxtral-4B-TTS-2603: the weights are CC BY-NC 4.0 (the reference voices come from CC BY-NC datasets), so they cannot ship with a commercial product. 'Apache-2.0' referred only to the third-party runtime voxtral-mini-realtime-rs, a custom Rust binary with no prebuilt releases. No code was ever written; removed from the active engine list on 2026-12-08 so the registry states only what the app ships. Technical data preserved in git history.",
-      "retired_date": "2026-12-08"
-    }
-  },
-  "notes": {
-    "update_instructions": "To update download URLs: edit this file, verify each URL with a web fetch, bump version and last_verified date. Future: a small UI tool to verify all URLs automatically.",
-    "repo_choice_rationale": "Serveurperso/Qwen3-TTS-GGUF chosen because it is the single repo covering all 5 variants with consistent quantization naming. It has the highest download count (28.9k/month). Official Qwen repos host the safetensors originals; the GGUF conversions are community-maintained but well-adopted.",
-    "active_engines_2026-07-03": {
-      "qwen3tts": "verified, working end-to-end with 0.6B-Base. 4 more variants registered.",
-      "outetts": "ready for integration — needs Rust plugin that uses llama-server + DAC ONNX",
-      "chatterbox": "ready for integration — needs codec.cpp compilation (same effort as qwentts.cpp)",
-      "neuttsair": "ready for integration — needs espeak-ng as bundled dependency (Windows) or system package (Linux/macOS)",
-      "voxtral": "retired 2026-12-08: never implemented (weights are CC BY-NC 4.0, and the runtime was a third-party custom Rust binary). See retired_engines.voxtral."
+      "reason": "Weights are CC-BY-NC-4.0 (non-commercial)."
     }
   }
 }

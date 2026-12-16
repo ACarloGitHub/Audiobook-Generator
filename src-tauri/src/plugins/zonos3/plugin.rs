@@ -11,7 +11,7 @@
 //! `servers/api/openapi.yaml`) and keeps the model loaded across the chunks of
 //! a whole book.
 //!
-//! Facts verified on 2026-12-02 (see `engine_registry.json` → `engines.zonos3`):
+//! Facts verified (see `engine_registry.json` → `engines.zonos3`):
 //!   * `speaker_mode` must be `embedding`: the checkpoint default (`reference`)
 //!     needs zac-encoder.gguf + ssl-teacher.gguf (5.5 GB) that we do not ship.
 //!   * The official voices ship their `.embedding.npy`, so a preset voice only
@@ -22,7 +22,7 @@
 //!   * The server applies the official soft limiter at -1 dBFS and writes
 //!     44.1 kHz mono WAV.
 //!   * No `gpu_guard`: measured 2.7x realtime on a Ryzen 7 5800X, so this
-//!     engine may run on the CPU (Carlo's decision, 2026-12-02).
+//!     engine may run on the CPU (project decision).
 
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -958,7 +958,7 @@ fn chapter_for_speech(
     language: Option<&str>,
 ) -> String {
     // Default OFF: merging produced requests the engine closed early (prova D,
-    // 2026-12-08), so it is an explicit experiment, never the default. The value
+    //), so it is an explicit experiment, never the default. The value
     // comes from the panel, the CLI or the session, exactly like any parameter.
     let merge = extra
         .get("merge_paragraphs")
@@ -975,7 +975,7 @@ fn chapter_for_speech(
 /// bandwidth in Hz, speaking rate in UTF-8 bytes/s). Sending none of them means
 /// "unknown" for all three, and the checkpoint then re-decides prosody on every
 /// block — audible as the voice changing between blocks. The defaults come from
-/// the registry and were measured on Italian narration (2026-12-08).
+/// the registry and were measured on Italian narration.
 fn condition_values(extra: &HashMap<String, String>) -> Option<Value> {
     let entry = engine_entry();
     let params = entry.get("parameters")?.as_object()?;
@@ -1519,7 +1519,7 @@ pub fn synthesize_book(
             }
         } else if !wavs.is_empty() {
             // Level drift between blocks is audible as "the mix changed"
-            // (measured 2026-12-08: peaks stable, mean volume varying by ~4 dB).
+            // (measured: peaks stable, mean volume varying by ~4 dB).
             // Gains are matched only between blocks that share speaker and
             // direction, so an intentionally softer or louder passage keeps its
             // character.
