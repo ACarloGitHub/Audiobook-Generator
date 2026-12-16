@@ -82,8 +82,8 @@ export const PROVIDER_DEFAULT_MODELS: Record<string, string> = {
 };
 
 export const PROVIDER_LABELS: Record<string, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
+  openai: "OpenAI and compatible",
+  anthropic: "Anthropic and compatible",
   deepseek: "DeepSeek",
   openrouter: "OpenRouter",
   minimax: "MiniMax",
