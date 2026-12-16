@@ -113,6 +113,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   demo: "Demo & Test",
   models: "Models",
   agents: "AI Agents",
+  assistant: "Assistant",
   aurawrite: "AuraWrite",
 };
 
@@ -124,6 +125,7 @@ export const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: "demo", label: "Demo & Test" },
   { id: "models", label: "Models" },
   { id: "agents", label: "AI Agents" },
+  { id: "assistant", label: "Assistant" },
   { id: "history", label: "History" },
   { id: "aurawrite", label: "AuraWrite" },
 ];

@@ -14,6 +14,7 @@ import { renderDemo, attachDemoListeners } from "./frontend/demo";
 import { renderModels, attachModelsListeners, loadModels } from "./frontend/models";
 import { startVramMonitor, renderVramSlot } from "./frontend/engine-strip";
 import { renderAgents, attachAgentsListeners } from "./frontend/agents";
+import { renderAssistant, attachAssistantListeners } from "./frontend/assistant";
 import {
   renderHistory,
   attachHistoryListeners,
@@ -58,6 +59,7 @@ function panelBody(): string {
     case "demo": return renderDemo(engineStatus);
     case "models": return renderModels(engineStatus, modelList);
     case "agents": return renderAgents();
+    case "assistant": return renderAssistant();
     case "aurawrite": return renderAurawrite(aurawriteState, aurawriteJobs(), aurawriteLoaded);
   }
 }
@@ -191,6 +193,7 @@ function attachAllListeners(): void {
     render();
   });
   attachAgentsListeners();
+  attachAssistantListeners();
   attachAurawriteListeners();
   attachHistoryListeners();
 }

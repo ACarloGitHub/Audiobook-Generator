@@ -7,6 +7,7 @@ export type PanelId =
   | "demo"
   | "models"
   | "agents"
+  | "assistant"
   | "aurawrite";
 
 export interface EngineInfo {
