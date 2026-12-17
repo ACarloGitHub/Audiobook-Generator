@@ -1095,15 +1095,23 @@ async fn run_audition(args: &serde_json::Value) -> Result<String> {
 /// engine, the voices it actually has installed, and the extracted chapters.
 /// Extraction failing (no book loaded) is not fatal: quotations are skipped
 /// with a warning instead of blocking the whole check.
-fn validation_context(s: &Session) -> direction::ValidationContext {
+fn validation_context(s: &Session, pm: &PluginManager) -> direction::ValidationContext {
     let chapters = s .book_path .as_deref() .and_then(|p| input::extract_chapters_from(Path::new(p)).ok()) .map(|chapters| {
             chapters .into_iter() .map(|c| (c.title, c.text)) .collect::<Vec<(String, String)>>()
         });
     let engine = s.engine.clone();
-    let voices = engine .as_deref() .map(|e| defaults_for(e).voices.into_iter().map(|v| v.id).collect()) .unwrap_or_default();
+    // One engine per character: every variant's voices are available so each
+    // member is checked against the engine it names.
+    let mut voices_by_engine: HashMap<String, Vec<String>> = HashMap::new();
+    for id in pm.list_available_models() {
+        let voices: Vec<String> = defaults_for(&id).voices.into_iter().map(|v| v.id).collect();
+        if !voices.is_empty() {
+            voices_by_engine.insert(id, voices);
+        }
+    }
     direction::ValidationContext {
         engine_id: engine,
-        voices,
+        voices_by_engine,
         chapters,
         chunker_version: recovery::CURRENT_CHUNKER_VERSION,
         archive_transcripts: archive_transcripts(),
@@ -1192,11 +1200,11 @@ fn cast_coverage_json(rows: &[direction::CoverageRow]) -> serde_json::Value {
 /// file matters because an agent reads the book chapter by chapter: a single
 /// file would grow to the size of the book and be neither readable nor
 /// re-writable in one go.
-fn tool_cast(args: &serde_json::Value) -> Result<String> {
+fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("show");
     let s = session_load();
     let dir: Option<PathBuf> = args .get("dir") .and_then(|v| v.as_str()) .map(PathBuf::from) .or_else(|| s.output_dir.as_ref().map(PathBuf::from));
-    let ctx = validation_context(&s);
+    let ctx = validation_context(&s, pm);
     let archive_dir = audiobook_generator_lib::config::paths::reference_voices_dir();
 
     match action {
@@ -1224,7 +1232,12 @@ fn tool_cast(args: &serde_json::Value) -> Result<String> {
             } else {
                 bail!("missing 'cast' (array of characters) or 'path' (a document to migrate)")
             };
-            if cast.meta.engine_id.is_none() {
+            // The book default engine is only needed for characters that name none.
+            let some_member_has_no_engine = cast
+                .cast
+                .iter()
+                .any(|m| m.engine.as_deref().map(str::trim).unwrap_or("").is_empty());
+            if cast.meta.engine_id.is_none() && some_member_has_no_engine {
                 cast.meta.engine_id = ctx.engine_id.clone();
             }
             if cast.meta.created_at.is_none() {
@@ -1977,7 +1990,7 @@ async fn dispatch_tool(pm: &PluginManager, name: &str, args: &serde_json::Value)
         "configure" => tool_configure(pm, args).await,
         "synthesize" => tool_synthesize(args).await,
         "book" => tool_book(args),
-        "cast" => tool_cast(args),
+        "cast" => tool_cast(pm, args),
         "voice" => tool_voice(args).await,
         "generate" => tool_generate(args).await,
         "recover" => tool_recover(args).await,
@@ -2534,7 +2547,7 @@ RECORD WHAT THE USER HEARS: after any listening, write one row with `voice actio
 
 WORK ORDER FOR A BOOK WITH A CAST:
 1. `book action=load`, then `book action=chapters`; read chapter by chapter with `book action=text` (paged) - never the whole book at once.
-2. Write the cast once: `cast action=set`. Verify every quotation with `book action=find` before anchoring a mark to it.
+2. Write the cast once: `cast action=set`. A character may name its own engine ("engine"); without it the book engine applies. Verify every quotation with `book action=find` before anchoring a mark to it.
 3. Chapter by chapter: `cast action=add`, then `cast action=validate`; fix what it reports before generating.
 4. Direction is written in the chosen engine's own language: ZONOS3-Mini `controls`/`accents`, Qwen3-TTS and VoxCPM2 `instruct` (descriptions in English), Audio8 and OuteTTS none. If the engine ignores a direction, say so.
 5. `generate action=start`, then poll `generate action=status`. Read the verdict: if chapters are missing, tell the user which and why, ask whether to retry, then `recover action=retry` and `recover action=merge`."#;
@@ -2844,13 +2857,13 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional: without it the book is read by one voice. All five engines execute it, each in its own terms: read 'configure action=describe' for the voice modes the engine has and what each one requires. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 an 'instruct' (VoxCPM2 descriptions in English), Audio8 and OuteTTS none. set writes the cast once; add writes the marks of ONE chapter; show summarises; validate checks cast ids, archive references, chapters, quotations with their real occurrence counts and the direction, all at once, without starting a GPU engine. Before pinning a voice you have not heard, offer an audition. WORKFLOW: book action=text, then set, then add chapter by chapter.",
+            "description": "Who speaks, and how. Optional: without it the book is read by one voice. All five engines execute it, each in its own terms: read 'configure action=describe' for the modes and what each requires. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 an 'instruct' (VoxCPM2 descriptions in English), Audio8 and OuteTTS none. set writes the cast once; add writes the marks of ONE chapter; show summarises; validate checks cast ids, archive references, chapters, quotations with their occurrence counts and the direction, all at once, without a GPU. Before pinning a voice you have not heard, offer an audition. WORKFLOW: book action=text, then set, then add chapter by chapter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["set", "add", "show", "validate"] },
                     "dir": { "type": "string", "description": "Book folder holding cast/ (defaults to the session output_dir)" },
-                    "cast": { "type": "array", "description": "set: the characters; each has id, name, and voice_ref (archive id) or voice or reference_audio, plus an optional default direction" },
+                    "cast": { "type": "array", "description": "set: the characters; each has id, name, optional engine (a TTS engine variant id; without it the book engine applies), and voice_ref (archive id) or voice or reference_audio, plus an optional default direction" },
                     "default_speaker": { "type": "string", "description": "set: the character used where no mark says otherwise" },
                     "path": { "type": "string", "description": "set: a legacy single document to migrate into cast/ + marks/" },
                     "chapter": { "type": "string", "description": "add, show: the exact chapter title" },

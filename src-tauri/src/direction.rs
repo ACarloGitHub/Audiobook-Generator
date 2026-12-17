@@ -69,6 +69,10 @@ pub struct CastMember {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// TTS engine variant this character speaks with (e.g. "ZONOS3-Mini").
+    /// Empty means the book's `meta.engine_id`, then the session engine.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Id of an entry in the reusable voice archive. Resolved to `voice` or
     /// `reference_audio` before validation, so the archive stays the single
     /// place a voice is described and reused.
@@ -123,10 +127,11 @@ pub struct Direction {
 /// What the validator needs to know about the world. Passed in so the rules are
 /// testable without a book, an engine or a GPU.
 pub struct ValidationContext {
-    /// Engine the marks will be applied with (variant name).
+    /// Session engine (variant name): the fallback for a cast that names none.
     pub engine_id: Option<String>,
-    /// Preset voices actually installed for that engine.
-    pub voices: Vec<String>,
+    /// Preset voices installed for each engine variant: engine id → voices.
+    /// An engine without presets has no entry.
+    pub voices_by_engine: std::collections::HashMap<String, Vec<String>>,
     /// Extracted chapters: (title, text). None when no book is loaded.
     pub chapters: Option<Vec<(String, String)>>,
     /// Chunker generation of the running code, to compare with the file.
@@ -161,16 +166,12 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             doc.version ));
     }
 
-    let engine = doc .meta .engine_id .clone() .or_else(|| ctx.engine_id.clone());
-    match &engine {
-        None => warnings.push(
-            "meta.engine_id is missing and no engine is configured: the direction cannot be checked against an engine".into(), ),
-        Some(e) if ctx.engine_id.as_deref().map(|c| c != e).unwrap_or(false) => {
-            warnings.push(format!(
-                "the file was written for '{e}' but the session engine is '{}': the marks will be rejected at generation time",
-                ctx.engine_id.clone().unwrap_or_default() ));
-        }
-        _ => {}
+    // One engine per character: a member that names no engine falls back to the
+    // book's declared engine and then to the session engine.
+    let default_engine = doc.meta.engine_id.clone().or_else(|| ctx.engine_id.clone());
+    if default_engine.is_none() && doc.cast.iter().any(|m| !has_engine(m)) {
+        warnings.push(
+            "meta.engine_id is missing and no engine is configured: characters that name no engine cannot be checked against an engine".into(), );
     }
     if let Some(declared) = doc.meta.chunker_version {
         if declared != ctx.chunker_version {
@@ -196,6 +197,12 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
         } else {
             seen.push(id);
         }
+        let engine = member_engine(member, &default_engine);
+        let member_voices: &[String] = engine
+            .as_deref()
+            .and_then(|e| ctx.voices_by_engine.get(e))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
         let has_voice = member .voice .as_deref() .map(|v| !v.trim().is_empty()) .unwrap_or(false);
         let has_reference = member .reference_audio .as_deref() .map(|p| !p.trim().is_empty()) .unwrap_or(false);
         // VoxCPM2 can build a voice from a description alone (Voice Design),
@@ -205,13 +212,14 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             errors.push(format!(
                 "cast '{id}' has neither a voice nor a reference_audio: it cannot be spoken" ));
         }
-        if has_voice && !ctx.voices.is_empty() {
+        if has_voice && !member_voices.is_empty() {
             let voice = member.voice.clone().unwrap_or_default();
-            if !ctx.voices.iter().any(|v| v == &voice) {
-                let mut sample: Vec<&str> = ctx.voices.iter().take(8).map(|v| v.as_str()).collect();
+            if !member_voices.iter().any(|v| v == &voice) {
+                let mut sample: Vec<&str> = member_voices.iter().take(8).map(|v| v.as_str()).collect();
                 sample.sort();
                 errors.push(format!(
-                    "cast '{id}' uses voice '{voice}', which the configured engine does not have; installed voices include: {}",
+                    "cast '{id}' uses voice '{voice}', which engine '{}' does not have; installed voices include: {}",
+                    engine.clone().unwrap_or_default(),
                     sample.join(", ") ));
             }
         }
@@ -278,10 +286,10 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             if has_reference && !has_voice {
                 errors.push(format!(
                     "cast '{id}' points at a reference recording, but OuteTTS cannot clone at runtime: it reads a speaker profile on disk, so give this character voice = one of the installed profiles{}",
-                    if ctx.voices.is_empty() {
+                    if member_voices.is_empty() {
                         String::new()
                     } else {
-                        format!(" ({})", ctx.voices.join(", "))
+                        format!(" ({})", member_voices.join(", "))
                     } ));
             }
             if has_reference && has_voice {
@@ -336,7 +344,15 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
                 "{where_} has occurrence 0: occurrences start at 1" ));
         }
         if let Some(direction) = &mark.direction {
-            validate_direction(direction, &where_, engine.as_deref(), &mut errors);
+            // A mark's direction is written in the language of the engine that
+            // speaks it: the mark's own speaker's engine.
+            let speaker_engine = mark
+                .speaker
+                .as_deref()
+                .and_then(|sid| doc.cast.iter().find(|m| m.id == sid))
+                .and_then(|m| member_engine(m, &default_engine));
+            let mark_engine = speaker_engine.or_else(|| default_engine.clone());
+            validate_direction(direction, &where_, mark_engine.as_deref(), &mut errors);
         }
 
         let Some(chapter_title) = &mark.chapter else {
@@ -372,12 +388,34 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
         }
     }
 
-    if errors.is_empty() && engine.as_deref().map(is_zonos).unwrap_or(false) {
+    let any_zonos = default_engine.as_deref().map(is_zonos).unwrap_or(false)
+        || doc
+            .cast
+            .iter()
+            .filter_map(|m| member_engine(m, &default_engine))
+            .any(|e| is_zonos(&e));
+    if errors.is_empty() && any_zonos {
         warnings.push(
             "ZONOS3-Mini cursor names and ranges are checked when the engine runs, not here: validation never starts a GPU engine".into(), );
     }
 
     Report { errors, warnings }
+}
+
+fn has_engine(member: &CastMember) -> bool {
+    member.engine.as_deref().map(str::trim).map(|e| !e.is_empty()).unwrap_or(false)
+}
+
+/// The engine a character speaks with: its own, else the book default, else the
+/// session engine.
+fn member_engine(member: &CastMember, default_engine: &Option<String>) -> Option<String> {
+    member
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .or_else(|| default_engine.clone())
 }
 
 fn is_zonos(engine: &str) -> bool {
@@ -469,7 +507,7 @@ fn validate_direction(
 
     let Some(engine) = engine else {
         errors.push(format!(
-            "{context} declares a direction but no engine is known: write meta.engine_id" ));
+            "{context} declares a direction but no engine is known: write the character's engine or meta.engine_id" ));
         return;
     };
 
@@ -747,6 +785,9 @@ pub fn same_recording(a: &Path, b: &Path) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct Speaker {
     pub id: String,
+    /// Engine variant this character speaks with, when the cast names one (or
+    /// the book declares a default). None = the session engine.
+    pub engine: Option<String>,
     pub voice: Option<String>,
     pub reference_audio: Option<String>,
     /// Transcript of `reference_audio`, when the archive knows it. Cloning
@@ -941,6 +982,13 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
             member.id.clone(),
             Speaker {
                 id: member.id.clone(),
+                engine: member
+                    .engine
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| cast.meta.engine_id.clone()),
                 voice: member.voice.clone(),
                 reference_audio: member.reference_audio.clone(),
                 transcript: transcripts.get(&member.id).cloned(),
@@ -1150,9 +1198,14 @@ mod tests {
     }
 
     fn ctx(engine: &str, chapters: Option<Vec<(String, String)>>) -> ValidationContext {
+        let mut voices_by_engine = std::collections::HashMap::new();
+        voices_by_engine.insert(
+            engine.to_string(),
+            vec!["Ginevra_it_F_1".into(), "Lorenzo_it_M_1".into()],
+        );
         ValidationContext {
             engine_id: Some(engine.to_string()),
-            voices: vec!["Ginevra_it_F_1".into(), "Lorenzo_it_M_1".into()],
+            voices_by_engine,
             chapters,
             chunker_version: 2,
             archive_transcripts: std::collections::HashMap::new(),
@@ -1197,6 +1250,7 @@ mod tests {
         document.cast.push(CastMember {
             id: "dante".into(),
             name: None,
+            engine: None,
             voice_ref: None,
             voice: Some("Ginevra_it_F_1".into()),
             reference_audio: None,
@@ -1395,13 +1449,104 @@ mod tests {
             report.warnings );
     }
 
+    /// A Zonos book with a second character who speaks with Qwen CustomVoice.
+    fn qwen_voices_ctx() -> ValidationContext {
+        let mut c = ctx("ZONOS3-Mini", Some(book()));
+        c.voices_by_engine.insert(
+            "Qwen3-TTS-12Hz-0.6B-CustomVoice".into(),
+            vec!["Serena".into(), "Vivian".into()],
+        );
+        c
+    }
+
     #[test]
-    fn the_engine_mismatch_is_a_warning_not_a_blocker() {
-        let report = validate(&valid_zonos(), &ctx("Qwen3-TTS-12Hz-0.6B-CustomVoice", Some(book())));
+    fn a_character_with_its_own_engine_is_checked_against_that_engine() {
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "ZONOS3-Mini", "chunker_version": 2 },
+            "cast": [
+                { "id": "narratore", "voice": "Ginevra_it_F_1" },
+                { "id": "marta", "engine": "Qwen3-TTS-12Hz-0.6B-CustomVoice", "voice": "Serena",
+                  "direction": { "instruct": "Read slowly." } }
+            ],
+            "default_speaker": "narratore",
+            "marks": [
+                { "chapter": "Canto I", "quote": "Nel mezzo del cammin di nostra vita",
+                  "occurrence": 1, "speaker": "narratore" },
+                { "chapter": "Canto I", "quote": "il vento", "occurrence": 2,
+                  "speaker": "marta", "direction": { "instruct": "Whisper." } }
+            ]
+        }));
+        let report = validate(&document, &qwen_voices_ctx());
+        assert!(report.ok(), "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn a_voice_belonging_to_another_engine_is_reported_on_that_character() {
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "ZONOS3-Mini", "chunker_version": 2 },
+            "cast": [
+                { "id": "narratore", "voice": "Ginevra_it_F_1" },
+                { "id": "marta", "engine": "Qwen3-TTS-12Hz-0.6B-CustomVoice",
+                  "voice": "Ginevra_it_F_1" }
+            ],
+            "default_speaker": "narratore"
+        }));
+        let report = validate(&document, &qwen_voices_ctx());
         assert!(
-            report.warnings.iter().any(|w| w.contains("was written for 'ZONOS3-Mini'")),
+            report.errors.iter().any(|e| {
+                e.contains("cast 'marta'")
+                    && e.contains("Qwen3-TTS-12Hz-0.6B-CustomVoice")
+                    && e.contains("Serena")
+            }),
             "{:?}",
-            report.warnings );
+            report.errors );
+    }
+
+    #[test]
+    fn a_mark_direction_follows_the_engine_of_its_speaker() {
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "ZONOS3-Mini", "chunker_version": 2 },
+            "cast": [
+                { "id": "narratore", "voice": "Ginevra_it_F_1" },
+                { "id": "marta", "engine": "Qwen3-TTS-12Hz-0.6B-CustomVoice",
+                  "voice": "Serena" }
+            ],
+            "default_speaker": "narratore",
+            "marks": [
+                { "chapter": "Canto I", "quote": "il vento", "occurrence": 2,
+                  "speaker": "marta", "direction": { "controls": { "gender": 1 } } }
+            ]
+        }));
+        let report = validate(&document, &qwen_voices_ctx());
+        assert!(
+            report.errors.iter().any(|e| e.contains("'controls' and 'accents' are ZONOS3-Mini controls")),
+            "{:?}",
+            report.errors );
+    }
+
+    #[test]
+    fn a_character_without_engine_falls_back_to_the_book_then_to_the_session() {
+        // Book declares Zonos; the character names none, so the Zonos voice is
+        // checked against Zonos even when the session engine is Qwen.
+        let document = doc(json!({
+            "version": 1,
+            "meta": { "engine_id": "ZONOS3-Mini", "chunker_version": 2 },
+            "cast": [{ "id": "narratore", "voice": "Ginevra_it_F_1" }],
+            "default_speaker": "narratore"
+        }));
+        let report = validate(&document, &ctx("Qwen3-TTS-12Hz-0.6B-CustomVoice", Some(book())));
+        assert!(report.ok(), "errors: {:?}", report.errors);
+        // No book engine: the session engine is the fallback.
+        let document = doc(json!({
+            "version": 1,
+            "cast": [{ "id": "narratore", "voice": "Ginevra_it_F_1" }],
+            "default_speaker": "narratore"
+        }));
+        let report = validate(&document, &ctx("ZONOS3-Mini", Some(book())));
+        assert!(report.ok(), "errors: {:?}", report.errors);
     }
 
     #[test]
@@ -1437,6 +1582,7 @@ mod tests {
             cast: vec![CastMember {
                 id: "narratore".into(),
                 name: Some("Narratore".into()),
+                engine: None,
                 voice_ref: Some("anziano-solenne".into()),
                 voice: None,
                 reference_audio: None,
@@ -1658,6 +1804,7 @@ mod tests {
                     CastMember {
                         id: "narratore".into(),
                         name: None,
+                        engine: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -1666,6 +1813,7 @@ mod tests {
                     CastMember {
                         id: "dante".into(),
                         name: None,
+                        engine: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -1718,6 +1866,7 @@ mod tests {
                 cast: vec![CastMember {
                     id: "nonno".into(),
                     name: None,
+                    engine: None,
                     voice_ref: Some("nonno-solenne".into()),
                     voice: None,
                     reference_audio: None,
@@ -1754,6 +1903,7 @@ mod tests {
         CastMember {
             id: id.into(),
             name: None,
+            engine: None,
             voice_ref: None,
             voice: Some("serena".into()),
             reference_audio: None,
@@ -1900,7 +2050,7 @@ mod tests {
             "marks": []
         }));
         let mut context = ctx("Qwen3-TTS-12Hz-1.7B-VoiceDesign", Some(book()));
-        context.voices = Vec::new();
+        context.voices_by_engine.remove("Qwen3-TTS-12Hz-1.7B-VoiceDesign");
         let report = validate(&document, &context);
         assert!(
             report .errors .iter() .any(|e| e.contains("has no preset voices")),
@@ -1966,6 +2116,7 @@ mod tests {
                     CastMember {
                         id: "narratore".into(),
                         name: None,
+                        engine: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -1974,6 +2125,7 @@ mod tests {
                     CastMember {
                         id: "dante".into(),
                         name: None,
+                        engine: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -2128,7 +2280,7 @@ mod tests {
             "marks": []
         }));
         let mut context = ctx("Audio8-TTS-Realistic", None);
-        context.voices = Vec::new();
+        context.voices_by_engine.remove("Audio8-TTS-Realistic");
         let report = validate(&document, &context);
         assert!(
             report.errors.iter().any(|e| e.contains("without its text")),
@@ -2146,7 +2298,7 @@ mod tests {
             "marks": []
         }));
         let mut context = ctx("Audio8-TTS-Realistic", None);
-        context.voices = Vec::new();
+        context.voices_by_engine.remove("Audio8-TTS-Realistic");
         context.archive_transcripts.insert(
             "narratore-anziano".into(),
             "Pochi minuti dopo, Richard saliva di corsa".into(), );
@@ -2164,7 +2316,7 @@ mod tests {
         let clip = dir.join("voce.wav");
         std::fs::write(&clip, b"RIFFfake").unwrap();
         let mut context = ctx("OuteTTS-1.0-0.6B", None);
-        context.voices = vec!["it-male-narrator".into(), "en-female-1-neutral".into()];
+        context.voices_by_engine.insert("OuteTTS-1.0-0.6B".into(), vec!["it-male-narrator".into(), "en-female-1-neutral".into()]);
 
         let document = doc(json!({
             "version": 1,
