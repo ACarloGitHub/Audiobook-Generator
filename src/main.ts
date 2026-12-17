@@ -60,7 +60,7 @@ function panelBody(): string {
     case "demo": return renderDemo(engineStatus);
     case "models": return renderModels(engineStatus, modelList);
     case "agents": return renderAgents();
-    case "assistant": return renderAssistant();
+    case "assistant": return renderAssistant(bookInfo);
     case "aurawrite": return renderAurawrite(aurawriteState, aurawriteJobs(), aurawriteLoaded);
   }
 }
@@ -194,7 +194,7 @@ function attachAllListeners(): void {
     render();
   });
   attachAgentsListeners();
-  attachAssistantListeners();
+  attachAssistantListeners(render);
   attachAurawriteListeners();
   attachHistoryListeners();
 }
@@ -233,6 +233,28 @@ async function openCatalogBook(path: string): Promise<void> {
   await loadBookIntoGenerate(path);
 }
 
+/** Open an audiobook from the Assistant panel (same loading path as EPUB & Options). */
+async function openBookFromAssistant(path: string): Promise<void> {
+  if (state.generationRunning) {
+    showBusyWarning();
+    return;
+  }
+  try {
+    const info = await invoke<BookInfo>("load_epub", { path });
+    if (info.language) state.selectedLanguage = info.language;
+    state.epubPath = path;
+    const fromFile = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "";
+    state.audioBookTitle = info.title.trim() || fromFile;
+    bookInfo = info;
+    state.selectedChapters = new Set(info.chapters.map((c) => c.title));
+    await refreshBookCast();
+    render();
+  } catch (e) {
+    console.error("[assistant] failed to load book:", e);
+    alert(`Could not open the book: ${e}`);
+  }
+}
+
 /** Load an ebook and switch to the Generate panel (shared by proposal + Open). */
 async function loadBookIntoGenerate(path: string): Promise<void> {
   try {
@@ -251,11 +273,17 @@ async function loadBookIntoGenerate(path: string): Promise<void> {
   }
 }
 
-/** The output folder of the loaded book: where its cast/ folder lives. */
-function bookDirForBook(): string | null {
+/** The output folder of the loaded book (absolute): where its cast/ folder lives. */
+async function bookDirForBook(): Promise<string | null> {
   if (!bookInfo) return null;
   const safeTitle = bookInfo.title.replace(/[^a-zA-Z0-9-_ ]/g, "_").trim() || "audiobook";
-  return state.generateOutputPath ? `${state.generateOutputPath}/${safeTitle}` : safeTitle;
+  if (state.generateOutputPath) return `${state.generateOutputPath}/${safeTitle}`;
+  try {
+    const base = await invoke<string>("get_default_output_dir", { kind: "generate" });
+    return `${base}/${safeTitle}`;
+  } catch {
+    return safeTitle;
+  }
 }
 
 /** Read the loaded book's cast; leave any character edit before the book changes. */
@@ -266,7 +294,7 @@ async function refreshBookCast(): Promise<void> {
     state.castSessionStash = null;
     state.castDraftBaseline = null;
   }
-  state.bookDir = bookDirForBook();
+  state.bookDir = await bookDirForBook();
   state.bookCast = state.bookDir ? await loadBookCast(state.bookDir) : null;
 }
 
@@ -455,6 +483,10 @@ async function main(): Promise<void> {
   window.addEventListener("aurawrite:open-catalog-book", (e) => {
     const detail = (e as CustomEvent<{ path: string }>).detail;
     void openCatalogBook(detail.path);
+  });
+  window.addEventListener("book:open-requested", (e) => {
+    const detail = (e as CustomEvent<{ path: string }>).detail;
+    void openBookFromAssistant(detail.path);
   });
   window.addEventListener("history:refresh-requested", () => void refreshHistory());
   window.addEventListener("history:open-job", (e) => {

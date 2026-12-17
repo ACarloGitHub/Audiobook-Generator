@@ -9,6 +9,8 @@
  * same panel and the preferences block will start collapsed.
  */
 import { escapeHtml } from "./helpers";
+import type { BookInfo } from "./types";
+import { attachChatListeners, renderCharactersPane, renderChatPane } from "./assistant/chat";
 import {
   PROVIDER_DEFAULT_MODELS,
   PROVIDER_LABELS,
@@ -70,7 +72,7 @@ const view: AssistantView = {
   testOutcome: "",
   contextMessage: "",
   keyMessage: "",
-  prefsOpen: true,
+  prefsOpen: false,
 };
 
 function providerOptions(selected: string): string {
@@ -82,7 +84,7 @@ function providerOptions(selected: string): string {
   ).join("");
 }
 
-export function renderAssistant(): string {
+function renderPreferencesCard(): string {
   const settings = loadProviderSettings();
   const provider = settings.provider;
   const isManual = provider === MANUAL_PROVIDER;
@@ -159,15 +161,21 @@ export function renderAssistant(): string {
         <p class="field-help" id="ai-context"></p>
       </div>
 
-      <div class="btn-row">
-        <button class="btn-primary" id="ai-test">Test</button>
-      </div>
-      <p class="field-help" id="ai-test-result"></p>
     </details>
   `;
 }
 
-export function attachAssistantListeners(): void {
+export function renderAssistant(bookInfo: BookInfo | null): string {
+  return `<div class="assistant-split">
+    ${renderCharactersPane()}
+    <section class="assistant-pane assistant-chat-pane">
+      ${renderChatPane(bookInfo, renderPreferencesCard())}
+    </section>
+  </div>`;
+}
+
+export function attachAssistantListeners(render: () => void): void {
+  attachChatListeners(render);
   const providerEl = document.getElementById("ai-provider") as HTMLSelectElement | null;
   const baseUrlEl = document.getElementById("ai-base-url") as HTMLInputElement | null;
   const modelEl = document.getElementById("ai-model") as HTMLInputElement | null;

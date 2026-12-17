@@ -62,6 +62,8 @@ export interface AppState {
   castDraftBaseline: CastSettings | null;
   /** Short notes for the Assistant chat (e.g. a character saved here). */
   assistantNotices: string[];
+  /** Character to open in Configuration (set by the character panel shortcut). */
+  pendingCastEdit: string | null;
 }
 
 export interface CastDirectionView {
@@ -186,6 +188,7 @@ export const state: AppState = {
   castSessionStash: null,
   castDraftBaseline: null,
   assistantNotices: [],
+  pendingCastEdit: null,
 };
 
 export const SEPARATOR_OPTIONS = [

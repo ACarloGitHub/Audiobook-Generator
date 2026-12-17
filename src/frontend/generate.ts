@@ -5,6 +5,7 @@ import { escapeHtml, ts, pickOutputDir, collectParamExtras, effectiveLanguage, e
 import { renderEngineStrip } from "./engine-strip";
 import { state } from "./state";
 import type { BookInfo, EngineStatus } from "./types";
+import { loadProviderSettings } from "./ai/ai-client";
 
 export function renderGenerate(status: EngineStatus, bookInfo: BookInfo | null): string {
   const chapterRows = bookInfo
@@ -179,6 +180,20 @@ export function attachGenerateListeners(
         // When using Character Limit strategy, disable word count limit
         const effectiveMaxWords =
           state.chunkStrategy === "Character Limit" ? 999999 : state.chunkMaxWords;
+
+        // Free the agent's local model before the TTS engine needs the GPU.
+        try {
+          const aiSettings = loadProviderSettings();
+          if (["ollama", "lmstudio", "manual"].includes(aiSettings.provider)) {
+            await invoke("assistant_release_model", {
+              provider: aiSettings.provider,
+              baseUrl: aiSettings.baseUrl || null,
+              model: aiSettings.model || null,
+            }).catch(() => undefined);
+          }
+        } catch {
+          // the chat is optional: never stop a generation for it
+        }
 
         await invoke("start_generation", {
           engineId: state.selectedEngineId,

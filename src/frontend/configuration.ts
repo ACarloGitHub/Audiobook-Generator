@@ -753,6 +753,11 @@ export async function applyEngineDefaults(engineId: string): Promise<void> {
 }
 
 export function attachConfigurationListeners(render: () => void): void {
+    if (state.pendingCastEdit !== null) {
+        const id = state.pendingCastEdit;
+        state.pendingCastEdit = null;
+        void switchCastTarget(id, render);
+    }
     for (const chip of Array.from(document.querySelectorAll<HTMLButtonElement>(".cast-chip"))) {
         chip.addEventListener("click", () => {
             void switchCastTarget(chip.dataset.castId ?? "", render);

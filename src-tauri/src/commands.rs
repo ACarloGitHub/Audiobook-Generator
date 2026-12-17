@@ -509,6 +509,210 @@ fn retry_request_for_block(
     }
 }
 
+/// Tools the Assistant chat exposes: the same definitions the MCP server hands
+/// an external agent. Generation stays in the user's hands in this first piece.
+const ASSISTANT_TOOLS: [&str; 5] = ["get_status", "configure", "book", "cast", "voice"];
+
+fn cli_exe_path() -> Result<PathBuf, String> {
+    get_cli_exe_path()
+        .map(PathBuf::from)
+        .ok_or_else(|| "the abg-cli executable was not found next to the app".to_string())
+}
+
+fn run_cli_blocking(args: &[String]) -> Result<String, String> {
+    let exe = cli_exe_path()?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    crate::utils::hide_console_window(&mut cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start abg-cli: {e}"))?;
+    crate::job_object::assign_child(&child);
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("abg-cli failed: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = lines
+            .iter()
+            .rev()
+            .take(4)
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(if tail.trim().is_empty() {
+            format!("abg-cli exited with {}", output.status)
+        } else {
+            tail
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// The agent guide: the one text the MCP server also hands an agent.
+#[tauri::command]
+pub fn agent_guide() -> String {
+    crate::agent_guide::AGENT_GUIDE.to_string()
+}
+
+/// Tool definitions for the Assistant chat, read from abg-cli (one definition).
+#[tauri::command]
+pub async fn assistant_tools() -> Result<serde_json::Value, String> {
+    let out = tokio::task::spawn_blocking(|| run_cli_blocking(&["tools".to_string()]))
+        .await
+        .map_err(|e| format!("tool task failed: {e}"))??;
+    let all: serde_json::Value = serde_json::from_str(&out)
+        .map_err(|e| format!("abg-cli tools returned invalid JSON: {e}"))?;
+    let filtered: Vec<serde_json::Value> = all
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            t.get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| ASSISTANT_TOOLS.contains(&n))
+                .unwrap_or(false)
+        })
+        .collect();
+    Ok(serde_json::Value::Array(filtered))
+}
+
+/// Run one abg-cli tool for the Assistant chat (`abg-cli call <tool> <json>`).
+#[tauri::command]
+pub async fn assistant_call_tool(
+    tool: String,
+    args: serde_json::Value,
+) -> Result<String, String> {
+    if !ASSISTANT_TOOLS.contains(&tool.as_str()) {
+        return Err(format!(
+            "tool '{tool}' is not available in the Assistant panel"
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        run_cli_blocking(&["call".to_string(), tool, args.to_string()])
+    })
+    .await
+    .map_err(|e| format!("tool task failed: {e}"))?
+}
+
+fn assistant_chat_file(book_key: &str) -> PathBuf {
+    let safe: String = book_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = if safe.is_empty() {
+        "general".to_string()
+    } else {
+        safe
+    };
+    crate::config::paths::app_data_dir()
+        .join("assistant_chat")
+        .join(format!("{safe}.json"))
+}
+
+/// Load the saved conversation for a book ("null" when there is none).
+#[tauri::command]
+pub fn assistant_chat_load(book_key: String) -> Result<String, String> {
+    let path = assistant_chat_file(&book_key);
+    if !path.exists() {
+        return Ok("null".into());
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("cannot read the conversation: {e}"))
+}
+
+/// Save the conversation of a book as JSON in the app data folder.
+#[tauri::command]
+pub fn assistant_chat_save(book_key: String, content: String) -> Result<(), String> {
+    let path = assistant_chat_file(&book_key);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("cannot save the conversation: {e}"))
+}
+
+/// Free the memory of the agent's model when it runs on this computer.
+/// Ollama: POST /api/generate with keep_alive 0. LM Studio: REST
+/// POST /api/v1/models/unload with the instance id. A remote model has
+/// nothing to free here.
+#[tauri::command]
+pub async fn assistant_release_model(
+    provider: String,
+    base_url: Option<String>,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let model_clean = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    match provider.as_str() {
+        "ollama" => {
+            let base = base_url
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "http://localhost:11434".into());
+            let model = model_clean.ok_or_else(|| {
+                "no model chosen: its name is needed to unload it".to_string()
+            })?;
+            let url = format!("{}/api/generate", base.trim_end_matches('/'));
+            let response = client
+                .post(&url)
+                .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+                .send()
+                .await
+                .map_err(|e| format!("the server did not answer at {url}: {e}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "the server answered {} and did not unload the model",
+                    response.status()
+                ));
+            }
+            Ok(serde_json::json!({ "ok": true, "message": format!("Ollama was asked to unload '{model}'.") }))
+        }
+        "lmstudio" => {
+            let base = base_url
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "http://localhost:1234/v1".into());
+            let root = base.trim_end_matches('/').trim_end_matches("/v1");
+            let model = model_clean.ok_or_else(|| {
+                "no model chosen: its instance id is needed to unload it".to_string()
+            })?;
+            let url = format!("{root}/api/v1/models/unload");
+            let response = client
+                .post(&url)
+                .json(&serde_json::json!({ "instance_id": model }))
+                .send()
+                .await
+                .map_err(|e| format!("the server did not answer at {url}: {e}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "the server answered {} and did not unload the model",
+                    response.status()
+                ));
+            }
+            Ok(serde_json::json!({ "ok": true, "message": format!("LM Studio was asked to unload '{model}'.") }))
+        }
+        other => Err(format!(
+            "provider '{other}' runs remotely (or exposes no unload call): nothing was freed on this computer. The memory bar shows what the model occupies; close it from the program that runs it."
+        )),
+    }
+}
+
 /// The cast of one book folder, with its sheet fields, the reading reminder
 /// and the marks coverage per chapter: what the character panel shows.
 #[tauri::command]
@@ -546,6 +750,132 @@ pub fn cast_for_book(book_dir: String) -> Result<serde_json::Value, String> {
             .iter()
             .map(|r| serde_json::json!({ "chapter": r.chapter, "marks": r.marks }))
             .collect::<Vec<_>>(),
+    }))
+}
+
+/// Validation context for a cast edited from the UI: every known engine and
+/// its voices, the voice archive transcripts, no book text (marks untouched).
+fn cast_validation_context(pm: &PluginManager) -> crate::direction::ValidationContext {
+    let known_engines = pm.list_available_models();
+    let mut voices_by_engine = std::collections::HashMap::new();
+    for id in &known_engines {
+        let voices: Vec<String> = plugin_manager::defaults_for(id)
+            .voices
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+        if !voices.is_empty() {
+            voices_by_engine.insert(id.clone(), voices);
+        }
+    }
+    let mut archive_transcripts = std::collections::HashMap::new();
+    if let Ok(archive) = crate::voice_archive::load(&crate::config::paths::reference_voices_dir()) {
+        for entry in &archive.voices {
+            if let Some(text) = entry.transcript.as_deref().map(str::trim) {
+                if !text.is_empty() {
+                    archive_transcripts.insert(entry.id.clone(), text.to_string());
+                }
+            }
+        }
+    }
+    crate::direction::ValidationContext {
+        engine_id: active_engine(),
+        voices_by_engine,
+        known_engines,
+        chapters: None,
+        chunker_version: recovery::CURRENT_CHUNKER_VERSION,
+        archive_transcripts,
+    }
+}
+
+/// Save one character's settings chosen by the user in Configuration: engine,
+/// voice, language, reference, parameters and direction. The record is checked
+/// against the character's engine first, then written with `voice_set_by=user`
+/// so the agent knows not to re-discuss the choice.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn cast_save_character(
+    book_dir: String,
+    id: String,
+    engine: Option<String>,
+    voice: Option<String>,
+    language: Option<String>,
+    reference_audio: Option<String>,
+    params: Option<std::collections::HashMap<String, String>>,
+    direction: Option<serde_json::Value>,
+    pm: State<'_, Arc<PluginManager>>,
+) -> Result<serde_json::Value, String> {
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let mut cast = crate::direction::load_cast(&dir)
+        .map_err(|e| format!("no cast for this book: {e:#}"))?;
+    let Some(index) = cast.cast.iter().position(|m| m.id == id) else {
+        return Err(format!("character '{id}' is not in the cast"));
+    };
+    let parsed_direction: Option<crate::direction::Direction> = match direction {
+        Some(value) if !value.is_null() => {
+            let parsed: crate::direction::Direction = serde_json::from_value(value)
+                .map_err(|e| format!("bad direction: {e}"))?;
+            let empty = parsed.controls.as_ref().map(|m| m.is_empty()).unwrap_or(true)
+                && parsed.accents.as_ref().map(|m| m.is_empty()).unwrap_or(true)
+                && parsed
+                    .instruct
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true);
+            if empty {
+                None
+            } else {
+                Some(parsed)
+            }
+        }
+        _ => None,
+    };
+    let clean = |v: Option<String>| {
+        v.map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    {
+        let member = &mut cast.cast[index];
+        member.engine = clean(engine);
+        member.voice = clean(voice);
+        member.language = clean(language);
+        member.reference_audio = clean(reference_audio);
+        member.params = params.filter(|p| !p.is_empty());
+        member.direction = parsed_direction;
+        // The user chose explicit settings: an archive reference from the
+        // agent must not resolve over them.
+        member.voice_ref = None;
+        member.voice_set_by = Some("user".into());
+    }
+    let ctx = cast_validation_context(&pm);
+    let document = crate::direction::document_from(&cast, &[]);
+    let report = crate::direction::validate(&document, &ctx);
+    let errors: Vec<String> = report
+        .errors
+        .into_iter()
+        .filter(|e| !e.contains("there are no marks"))
+        .collect();
+    if !errors.is_empty() {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "errors": errors,
+            "warnings": report.warnings,
+        }));
+    }
+    crate::direction::save_cast(&dir, &cast)
+        .map_err(|e| format!("cannot save the cast: {e:#}"))?;
+    let member = &cast.cast[index];
+    let name = member.name.clone().unwrap_or_else(|| id.clone());
+    let engine_label = member.engine.clone().unwrap_or_default();
+    let voice_label = member.voice.clone().unwrap_or_else(|| "reference".into());
+    Ok(serde_json::json!({
+        "ok": true,
+        "errors": [],
+        "warnings": report.warnings,
+        "notice": format!(
+            "The user chose the settings for '{name}': engine '{engine_label}', voice '{voice_label}'. Do not change them unless the user asks."
+        ),
+        "cast": cast.cast,
     }))
 }
 

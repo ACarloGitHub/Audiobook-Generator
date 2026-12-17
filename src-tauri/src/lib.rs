@@ -1,6 +1,7 @@
 use tauri::{Emitter, Manager};
 
 mod ai_http;
+pub mod agent_guide;
 pub mod audio_check;
 pub mod audio_profile;
 pub mod aurawrite;
@@ -28,6 +29,7 @@ pub mod sidecars;
 pub mod utils;
 pub mod voice_archive;
 pub mod voice_audition;
+pub mod web_tools;
 mod wizard;
 
 use std::sync::Arc;
@@ -134,6 +136,15 @@ pub fn run() {
             commands::zonos_voice_controls,
             commands::get_cli_exe_path,
             commands::cast_for_book,
+            commands::cast_save_character,
+            commands::agent_guide,
+            commands::assistant_tools,
+            commands::assistant_call_tool,
+            commands::assistant_chat_load,
+            commands::assistant_chat_save,
+            commands::assistant_release_model,
+            web_tools::web_search,
+            web_tools::web_fetch,
             commands::list_models,
             commands::is_model_installed,
             commands::download_model,
