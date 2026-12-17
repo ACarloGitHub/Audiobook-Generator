@@ -2162,3 +2162,368 @@ mod cli_error_tests {
         assert!(!is_cli_log_line("cannot read the book: file not found"));
     }
 }
+
+/// The library folder (books + voices toolbox), and the folders derived from it.
+#[tauri::command]
+pub fn get_library_dir() -> serde_json::Value {
+    let lib = crate::config::paths::library_dir();
+    serde_json::json!({
+        "current": lib.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "books": crate::config::paths::audiobooks_dir().to_string_lossy().to_string(),
+        "voices": crate::config::paths::reference_voices_dir().to_string_lossy().to_string(),
+    })
+}
+
+/// Set (or clear, with an empty path) the library folder chosen by the user.
+#[tauri::command]
+pub fn set_library_dir(path: Option<String>) -> Result<serde_json::Value, String> {
+    let dir = path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    crate::config::paths::save_library_override(dir).map_err(|e| format!("cannot set the library folder: {e}"))?;
+    Ok(get_library_dir())
+}
+
+/// Open a folder in the system file manager (the user's own disk, reachable).
+#[tauri::command]
+pub fn open_library_folder(path: Option<String>) -> Result<(), String> {
+    let target = path
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            crate::config::paths::library_dir()
+                .unwrap_or_else(|| crate::config::paths::audiobooks_dir())
+        });
+    if !target.exists() {
+        std::fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&target);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(&target);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&target);
+        c
+    };
+    crate::utils::hide_console_window(&mut cmd);
+    cmd.spawn().map_err(|e| format!("cannot open the folder: {e}"))?;
+    Ok(())
+}
+
+/// Sessions of a book for the Assistant chat, newest first.
+#[tauri::command]
+pub fn assistant_sessions_list(book_key: String) -> Vec<serde_json::Value> {
+    crate::assistant_store::list_sessions(&crate::assistant_store::book_key(&book_key))
+}
+
+/// Load one saved session (\"null\" when missing).
+#[tauri::command]
+pub fn assistant_session_load(book_key: String, session_id: String) -> Result<String, String> {
+    let safe_id = sanitize_session_id(&session_id)?;
+    let path = crate::assistant_store::session_path(&crate::assistant_store::book_key(&book_key), &safe_id);
+    if !path.exists() {
+        return Ok("null".into());
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("cannot read the session: {e}"))
+}
+
+/// Save one session as JSON (the frontend owns its shape).
+#[tauri::command]
+pub fn assistant_session_save(book_key: String, session_id: String, content: String) -> Result<(), String> {
+    let safe_id = sanitize_session_id(&session_id)?;
+    let key = crate::assistant_store::book_key(&book_key);
+    let path = crate::assistant_store::session_path(&key, &safe_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("cannot save the session: {e}"))
+}
+
+/// Delete a session and its debug trace.
+#[tauri::command]
+pub fn assistant_session_delete(book_key: String, session_id: String) -> Result<(), String> {
+    let safe_id = sanitize_session_id(&session_id)?;
+    let key = crate::assistant_store::book_key(&book_key);
+    let json = crate::assistant_store::session_path(&key, &safe_id);
+    let log = crate::assistant_store::debug_path(&key, &safe_id);
+    let _ = std::fs::remove_file(json);
+    let _ = std::fs::remove_file(log);
+    Ok(())
+}
+
+fn sanitize_session_id(id: &str) -> Result<String, String> {
+    let clean: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        return Err("invalid session id".into());
+    }
+    Ok(clean)
+}
+
+/// Append one line to the debug trace of a session (JSONL, app data folder).
+#[tauri::command]
+pub fn assistant_debug_append(book_key: String, session_id: String, line: String) -> Result<(), String> {
+    let safe_id = sanitize_session_id(&session_id)?;
+    let key = crate::assistant_store::book_key(&book_key);
+    let path = crate::assistant_store::debug_path(&key, &safe_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("cannot open the debug trace: {e}"))?;
+    writeln!(file, "{line}").map_err(|e| format!("cannot write the debug trace: {e}"))
+}
+
+/// The agent's register for a book, with the stale flag.
+#[tauri::command]
+pub fn assistant_register_load(book_key: String, book_dir: Option<String>) -> serde_json::Value {
+    let key = crate::assistant_store::book_key(&book_key);
+    let (text, stale) = match book_dir.filter(|d| !d.trim().is_empty()) {
+        Some(dir) => crate::assistant_store::register_load(Path::new(&dir), &key),
+        None => (String::new(), false),
+    };
+    serde_json::json!({ "text": text, "stale": stale })
+}
+
+/// Write the agent's register for a book and record the facts it was written against.
+#[tauri::command]
+pub fn assistant_register_save(
+    book_key: String,
+    book_dir: Option<String>,
+    text: String,
+) -> Result<(), String> {
+    let key = crate::assistant_store::book_key(&book_key);
+    let dir = book_dir
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "no book loaded".to_string())?;
+    crate::assistant_store::register_save(&dir, &key, &text).map_err(|e| format!("{e:#}"))
+}
+
+/// Assign a voice proposal to its character: the user's choice. Writes the
+/// voice, engine and reference on the character with voice_set_by=user and
+/// leaves a notice for the Assistant chat; the chosen candidate is consumed.
+#[tauri::command]
+pub fn cast_use_candidate(
+    book_dir: String,
+    character_id: String,
+    candidate_id: String,
+    pm: State<'_, Arc<PluginManager>>,
+) -> Result<serde_json::Value, String> {
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let mut cast = crate::direction::load_cast(&dir).map_err(|e| format!("no cast for this book: {e:#}"))?;
+    let Some(index) = cast.cast.iter().position(|m| m.id == character_id) else {
+        return Err(format!("character '{character_id}' is not in the cast"));
+    };
+    let candidate = cast.cast[index]
+        .candidates
+        .as_ref()
+        .and_then(|list| list.iter().find(|c| c.id == candidate_id).cloned())
+        .ok_or_else(|| format!("proposal '{candidate_id}' is not under '{character_id}'"))?;
+    {
+        let member = &mut cast.cast[index];
+        let old_engine = member.engine.clone();
+        if let Some(engine) = candidate.engine.clone() {
+            if old_engine.as_deref() != Some(engine.as_str()) {
+                member.params = None;
+            }
+            member.engine = Some(engine);
+        }
+        member.voice = candidate.voice.clone();
+        member.voice_ref = candidate.voice_ref.clone();
+        member.reference_audio = candidate.reference_audio.clone();
+        member.voice_set_by = Some("user".into());
+        if let Some(list) = member.candidates.as_mut() {
+            list.retain(|c| c.id != candidate_id);
+            if list.is_empty() {
+                member.candidates = None;
+            }
+        }
+    }
+    let ctx = cast_validation_context(&pm);
+    let document = crate::direction::document_from(&cast, &[]);
+    let report = crate::direction::validate(&document, &ctx);
+    let errors: Vec<String> = report
+        .errors
+        .into_iter()
+        .filter(|e| !e.contains("there are no marks"))
+        .collect();
+    if !errors.is_empty() {
+        return Ok(serde_json::json!({ "ok": false, "errors": errors, "warnings": report.warnings }));
+    }
+    crate::direction::save_cast(&dir, &cast).map_err(|e| format!("cannot save the cast: {e:#}"))?;
+    let member = &cast.cast[index];
+    let name = member.name.clone().unwrap_or_else(|| character_id.clone());
+    let engine_label = member.engine.clone().unwrap_or_default();
+    let voice_label = member.voice.clone().unwrap_or_else(|| "reference".into());
+    Ok(serde_json::json!({
+        "ok": true,
+        "errors": [],
+        "warnings": report.warnings,
+        "notice": format!(
+            "The user chose the voice for '{name}': engine '{engine_label}', voice '{voice_label}'. Do not change it unless the user asks."
+        ),
+        "cast": cast.cast,
+    }))
+}
+
+/// Remove one voice proposal from a character.
+#[tauri::command]
+pub fn cast_remove_candidate(
+    book_dir: String,
+    character_id: String,
+    candidate_id: String,
+) -> Result<serde_json::Value, String> {
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let mut cast = crate::direction::load_cast(&dir).map_err(|e| format!("no cast for this book: {e:#}"))?;
+    let Some(index) = cast.cast.iter().position(|m| m.id == character_id) else {
+        return Err(format!("character '{character_id}' is not in the cast"));
+    };
+    let member = &mut cast.cast[index];
+    if let Some(list) = member.candidates.as_mut() {
+        list.retain(|c| c.id != candidate_id);
+        if list.is_empty() {
+            member.candidates = None;
+        }
+    }
+    crate::direction::save_cast(&dir, &cast).map_err(|e| format!("cannot save the cast: {e:#}"))?;
+    Ok(serde_json::json!({ "ok": true, "cast": cast.cast }))
+}
+
+/// Move a voice proposal from one character to another (drag and drop).
+#[tauri::command]
+pub fn cast_move_candidate(
+    book_dir: String,
+    from_character: String,
+    candidate_id: String,
+    to_character: String,
+) -> Result<serde_json::Value, String> {
+    if from_character == to_character {
+        return Ok(serde_json::json!({ "ok": true }));
+    }
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let mut cast = crate::direction::load_cast(&dir).map_err(|e| format!("no cast for this book: {e:#}"))?;
+    let Some(from_idx) = cast.cast.iter().position(|m| m.id == from_character) else {
+        return Err(format!("character '{from_character}' is not in the cast"));
+    };
+    let Some(to_idx) = cast.cast.iter().position(|m| m.id == to_character) else {
+        return Err(format!("character '{to_character}' is not in the cast"));
+    };
+    let moved = {
+        let from = &mut cast.cast[from_idx];
+        let mut moved = None;
+        if let Some(list) = from.candidates.as_mut() {
+            if let Some(pos) = list.iter().position(|c| c.id == candidate_id) {
+                moved = Some(list.remove(pos));
+            }
+            if list.is_empty() {
+                from.candidates = None;
+            }
+        }
+        moved.ok_or_else(|| format!("proposal '{candidate_id}' is not under '{from_character}'"))?
+    };
+    let to = &mut cast.cast[to_idx];
+    to.candidates.get_or_insert_with(Vec::new).push(moved);
+    crate::direction::save_cast(&dir, &cast).map_err(|e| format!("cannot save the cast: {e:#}"))?;
+    Ok(serde_json::json!({ "ok": true, "cast": cast.cast }))
+}
+
+/// Keep a voice proposal in the reusable archive (toolbox) for other characters.
+#[tauri::command]
+pub fn cast_keep_candidate(
+    book_dir: String,
+    character_id: String,
+    candidate_id: String,
+    name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let cast = crate::direction::load_cast(&dir).map_err(|e| format!("no cast for this book: {e:#}"))?;
+    let candidate = cast
+        .cast
+        .iter()
+        .find(|m| m.id == character_id)
+        .and_then(|m| m.candidates.as_ref())
+        .and_then(|list| list.iter().find(|c| c.id == candidate_id).cloned())
+        .ok_or_else(|| format!("proposal '{candidate_id}' is not under '{character_id}'"))?;
+    let display = name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| candidate.note.clone())
+        .unwrap_or_else(|| format!("{character_id}-{candidate_id}"));
+    let archive_dir = crate::config::paths::reference_voices_dir();
+    let installed: Vec<String> = candidate
+        .engine
+        .as_deref()
+        .map(|e| plugin_manager::defaults_for(e).voices.into_iter().map(|v| v.id).collect())
+        .unwrap_or_default();
+    let needs_transcript = candidate
+        .engine
+        .as_deref()
+        .map(|e| plugin_manager::defaults_for(e).needs_reference_transcript);
+    let clip = candidate
+        .reference_audio
+        .as_deref()
+        .map(Path::new);
+    let new = crate::voice_archive::NewVoice {
+        name: &display,
+        description: candidate.note.as_deref(),
+        engine_id: candidate.engine.as_deref(),
+        language: None,
+        voice: candidate.voice.as_deref(),
+        reference_audio: clip,
+        transcript: None,
+        tags: &[],
+        replace: true,
+    };
+    let (entry, report, _file) = crate::voice_archive::add(&archive_dir, new, &installed, needs_transcript)
+        .map_err(|e| format!("cannot save the voice to the archive: {e:#}"))?;
+    Ok(serde_json::json!({
+        "ok": report.ok(),
+        "id": entry.id,
+        "errors": report.errors,
+        "warnings": report.warnings,
+    }))
+}
+
+/// The reusable voice archive (toolbox), for the Characters panel.
+#[tauri::command]
+pub fn voice_archive_list() -> serde_json::Value {
+    let dir = crate::config::paths::reference_voices_dir();
+    let archive = crate::voice_archive::load(&dir).unwrap_or_default();
+    let voices: Vec<serde_json::Value> = archive
+        .voices
+        .iter()
+        .map(|v| {
+            serde_json::json!({
+                "id": v.id,
+                "name": v.name,
+                "description": v.description,
+                "engine_id": v.engine_id,
+                "language": v.language,
+                "voice": v.voice,
+                "reference_audio": v.reference_audio,
+            })
+        })
+        .collect();
+    serde_json::json!({ "folder": dir.to_string_lossy().to_string(), "voices": voices })
+}
+
+/// Remove a voice from the reusable archive.
+#[tauri::command]
+pub fn voice_archive_remove(id: String) -> Result<serde_json::Value, String> {
+    let dir = crate::config::paths::reference_voices_dir();
+    let removed = crate::voice_archive::remove(&dir, &id).map_err(|e| format!("{e:#}"))?;
+    Ok(serde_json::json!({ "ok": removed.is_some(), "removed": id }))
+}

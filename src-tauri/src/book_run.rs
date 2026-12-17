@@ -768,6 +768,7 @@ mod tests {
                 description: None,
                 notes: None,
                 voice_set_by: Some("user".into()),
+                candidates: None,
                 voice_ref: None,
                 voice: Some("Serena".into()),
                 reference_audio: None,

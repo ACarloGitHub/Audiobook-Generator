@@ -1,13 +1,14 @@
 /**
- * The Assistant chat: conversation with an agent inside the app, the character
- * panel beside it, the agent's tools (the same definitions abg-cli hands the
- * MCP server) and the optional internet search.
+ * The Assistant chat: conversations per book (sessions, context counter, close
+ * & summarize with the agent register), the Characters whiteboard beside it
+ * (voice proposals, archive toolbox), the tools (the same definitions abg-cli
+ * hands the MCP server) and the optional internet search.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { escapeHtml } from "../helpers";
 import { state } from "../state";
-import type { CastCharacterView } from "../state";
+import type { CastCandidateView, CastCharacterView } from "../state";
 import type { BookInfo } from "../types";
 import { buildProvider, loadProviderSettings } from "../ai/ai-client";
 import type { AIProvider, ChatMessage } from "../ai/providers";
@@ -35,13 +36,37 @@ export interface ChatEntry {
     isError?: boolean;
 }
 
+interface SessionSummary {
+    id: string;
+    title: string;
+    created_at: number;
+    updated_at: number;
+    closed: boolean;
+}
+
+interface SessionFile {
+    version: number;
+    title: string;
+    created_at: number;
+    updated_at: number;
+    closed: boolean;
+    last_input_tokens: number;
+    messages: ChatEntry[];
+}
+
 const MAX_TOOL_ROUNDS = 10;
+const MAX_REGISTER_CHARS = 6000;
 const WEB_SEARCH_KEY = "abg-assistant-web-search";
 
 const SCAN_PROMPT =
     "Scan the book chapter by chapter: read each chapter with the book tool, fill or update each character's sheet " +
     "(name, role, description, notes, colour) with `cast action=sheet`, keep the reading position there so the scan " +
     "can be resumed, then add the marks chapter by chapter. Ask me before proposing voices.";
+
+const CLOSE_PROMPT =
+    "Before closing this session, update the book register with `book action=register` (write the `content` you want " +
+    "to keep): decisions, reasons, next steps, anything the next session needs to know. Then reply with one short " +
+    "confirmation.";
 
 const WEB_QUERY_TOOL: ToolDefinition = {
     name: "web_query",
@@ -61,6 +86,11 @@ const WEB_QUERY_TOOL: ToolDefinition = {
 };
 
 let messages: ChatEntry[] = [];
+let sessionId: string | null = null;
+let sessionCreatedAt = 0;
+let sessionClosed = false;
+let lastInputTokens = 0;
+let sessionList: SessionSummary[] = [];
 let loadedKey: string | null = null;
 let busy = false;
 let cancelRequested = false;
@@ -69,6 +99,7 @@ let guideCache: string | null = null;
 let toolsCache: ToolDefinition[] | null = null;
 let statusMessage = "";
 let lastBookInfo: BookInfo | null = null;
+let archiveTriedFor: string | null = null;
 
 export function webSearchEnabled(): boolean {
     try {
@@ -90,32 +121,108 @@ function chatKey(): string {
     return state.bookDir || "general";
 }
 
-/** Load the conversation saved for the loaded book (or the general one). */
+// ---------------------------------------------------------------------------
+// Sessions of a book
+
+function newSessionId(): string {
+    return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function titleOf(): string {
+    const first = messages.find((m) => m.role === "user");
+    if (!first) return "New chat";
+    const text = first.content.replace(/\s+/g, " ").trim();
+    return text.length > 48 ? `${text.slice(0, 48)}…` : text;
+}
+
+async function reloadSessionList(): Promise<void> {
+    try {
+        sessionList = await invoke<SessionSummary[]>("assistant_sessions_list", { bookKey: chatKey() });
+    } catch {
+        sessionList = [];
+    }
+}
+
+function saveChat(): void {
+    if (!sessionId) return;
+    const file: SessionFile = {
+        version: 1,
+        title: titleOf(),
+        created_at: sessionCreatedAt || Date.now(),
+        updated_at: Date.now(),
+        closed: sessionClosed,
+        last_input_tokens: lastInputTokens,
+        messages,
+    };
+    void invoke("assistant_session_save", {
+        bookKey: chatKey(),
+        sessionId,
+        content: JSON.stringify(file),
+    })
+        .then(() => reloadSessionList())
+        .catch((e) => console.warn("assistant_session_save failed:", e));
+}
+
+async function openSession(id: string): Promise<void> {
+    try {
+        const raw = await invoke<string>("assistant_session_load", {
+            bookKey: chatKey(),
+            sessionId: id,
+        });
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return;
+        const file = parsed as Partial<SessionFile>;
+        if (!Array.isArray(file.messages)) return;
+        sessionId = id;
+        messages = file.messages.filter(
+            (e): e is ChatEntry => !!e && typeof e.content === "string" && typeof e.role === "string",
+        );
+        sessionCreatedAt = file.created_at ?? Date.now();
+        sessionClosed = file.closed === true;
+        lastInputTokens = file.last_input_tokens ?? 0;
+    } catch (e) {
+        console.warn("assistant_session_load failed:", e);
+    }
+}
+
+async function newSession(): Promise<void> {
+    sessionId = newSessionId();
+    messages = [];
+    sessionCreatedAt = Date.now();
+    sessionClosed = false;
+    lastInputTokens = 0;
+    saveChat();
+    await reloadSessionList();
+}
+
+/** Load the sessions of the book (or the general list) when the book changes. */
 export async function ensureChatLoaded(render: () => void): Promise<void> {
     const key = chatKey();
     if (loadedKey === key) return;
     loadedKey = key;
     messages = [];
-    try {
-        const raw = await invoke<string>("assistant_chat_load", { bookKey: key });
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-            messages = parsed.filter(
-                (e): e is ChatEntry =>
-                    !!e && typeof e === "object" && typeof (e as ChatEntry).content === "string",
-            );
-        }
-    } catch (e) {
-        console.warn("assistant_chat_load failed:", e);
+    sessionId = null;
+    sessionClosed = false;
+    lastInputTokens = 0;
+    await reloadSessionList();
+    const pick = sessionList.find((s) => !s.closed) ?? sessionList[0];
+    if (pick) await openSession(pick.id);
+    else await newSession();
+    if (archiveTriedFor !== key) {
+        archiveTriedFor = key;
+        await refreshVoiceArchive();
     }
     render();
 }
 
-function saveChat(): void {
-    const key = loadedKey ?? chatKey();
-    void invoke("assistant_chat_save", { bookKey: key, content: JSON.stringify(messages) }).catch(
-        (e) => console.warn("assistant_chat_save failed:", e),
-    );
+async function refreshVoiceArchive(): Promise<void> {
+    try {
+        state.voiceArchive = await invoke<{ folder: string; voices: import("../state").VoiceArchiveEntry[] }>(
+            "voice_archive_list",
+        );
+    } catch (e) {
+        console.warn("voice_archive_list failed:", e);
+    }
 }
 
 /** Notices left by Configuration saves become visible entries of the chat. */
@@ -125,6 +232,15 @@ function syncNotices(): void {
         messages.push({ role: "notice", content: notice });
     }
     saveChat();
+}
+
+/** One line of the debug trace of this session (app data, temporary aid). */
+function debugTrace(entry: Record<string, unknown>): void {
+    if (!sessionId) return;
+    const line = JSON.stringify({ ts: Date.now(), ...entry });
+    void invoke("assistant_debug_append", { bookKey: chatKey(), sessionId, line }).catch(
+        () => undefined,
+    );
 }
 
 function providerHistory(entries: ChatEntry[]): ChatMessage[] {
@@ -174,7 +290,10 @@ async function runTool(call: ToolCall): Promise<{ text: string; isError: boolean
         let result: string;
         if (call.name === "web_query") {
             if (!webSearchEnabled()) {
-                return { text: "internet search is switched off in the Assistant panel.", isError: true };
+                return {
+                    text: "internet search is switched off in the Assistant panel.",
+                    isError: true,
+                };
             }
             const action = String(call.args.action ?? "search");
             if (action === "fetch") {
@@ -196,9 +315,61 @@ async function runTool(call: ToolCall): Promise<{ text: string; isError: boolean
         if (call.name === "cast" || call.name === "book" || call.name === "voice") {
             if (state.bookDir) state.bookCast = await loadBookCast(state.bookDir);
         }
+        if (call.name === "voice") {
+            await refreshVoiceArchive();
+        }
         return { text: capToolResult(String(result ?? "")), isError: false };
     } catch (e) {
         return { text: e instanceof Error ? e.message : String(e), isError: true };
+    }
+}
+
+/** What the agent knows about the loaded book and the library folder. */
+function bookContext(): string {
+    const lines: string[] = [];
+    if (!lastBookInfo) {
+        lines.push(
+            "No book is loaded in the app: ask the user to open one (Open ebook) before reading, casting or generating.",
+        );
+    } else {
+        const chapterNames = lastBookInfo.chapters
+            .slice(0, 12)
+            .map((c) => `"${c.title}"`)
+            .join(", ");
+        const more =
+            lastBookInfo.chapters.length > 12
+                ? `, … (${lastBookInfo.chapters.length} total)`
+                : "";
+        lines.push(
+            `BOOK IN THE APP: "${lastBookInfo.title}" — ${lastBookInfo.chapters.length} chapter(s): ${chapterNames}${more}.`,
+        );
+        lines.push(
+            `Source ebook file (pass it as 'path' to book action=load): ${state.epubPath ?? "(not available)"}`,
+        );
+        lines.push(
+            `Book output folder (pass it as 'dir' to the cast tool and book action=register): ${state.bookDir ?? "(not available)"}`,
+        );
+    }
+    lines.push(
+        state.libraryDir
+            ? `Library folder: ${state.libraryDir}`
+            : "Library folder: NOT SET — ask the user where to keep books and audio files the first time, then save it with configure action=set_library and dir.",
+    );
+    return lines.join("\n");
+}
+
+async function registerSection(): Promise<string> {
+    if (!state.bookDir) return "";
+    try {
+        const reg = await invoke<{ text: string; stale: boolean }>("assistant_register_load", {
+            bookKey: chatKey(),
+            bookDir: state.bookDir,
+        });
+        const text = (reg.text ?? "").trim().slice(0, MAX_REGISTER_CHARS);
+        if (!text && !reg.stale) return "\n\nBOOK REGISTER: (empty)";
+        return `\n\nBOOK REGISTER (your own notes for this book; stale=${reg.stale ? "YES: refresh it with book action=register after checking cast and voices" : "no"}):\n${text || "(empty)"}`;
+    } catch {
+        return "";
     }
 }
 
@@ -210,6 +381,7 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         render();
         return;
     }
+    if (!sessionId) await newSession();
     const settings = loadProviderSettings();
     const provider = buildProvider(settings);
     messages.push({ role: "user", content: trimmed });
@@ -218,7 +390,7 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         messages.push({
             role: "assistant",
             content:
-                "Model connection is incomplete: open the gear (Preferences) and choose a provider, a model, and a key if the service needs one.",
+                "Model connection is incomplete: open Preferences and choose a provider, a model, and a key if the service needs one.",
         });
         saveChat();
         render();
@@ -234,15 +406,40 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         const guide = await getGuide();
         const tools = await getTools();
         const toolList = webSearchEnabled() ? [...tools, WEB_QUERY_TOOL] : [...tools];
-        const systemPrompt = `${guide}\n\n${bookContext()}\n\n${buildToolInstructions(toolList)}`;
+        const register = await registerSection();
+        const systemPrompt = `${guide}\n\n${bookContext()}${register}\n\n${buildToolInstructions(toolList)}`;
         let prompt = trimmed;
         for (let round = 0; round < MAX_TOOL_ROUNDS && !cancelRequested; round++) {
+            const started = Date.now();
+            debugTrace({
+                kind: "request",
+                round,
+                provider: settings.provider,
+                model: settings.model,
+                thinking: settings.thinking ?? "off",
+                preserveThinking: settings.preserveThinking !== false,
+                systemPrompt,
+                history,
+                prompt,
+            });
             const response = await provider.stream(prompt, {
                 systemPrompt,
                 messageHistory: history,
                 thinkingLevel: settings.thinking ?? "off",
                 preserveThinking: settings.preserveThinking !== false,
             });
+            debugTrace({
+                kind: "response",
+                round,
+                elapsedMs: Date.now() - started,
+                content: response.content ?? "",
+                thinking: response.thinking ?? null,
+                error: response.error ?? null,
+                usage: response.usage ?? null,
+            });
+            if (response.usage?.inputTokens && response.usage.inputTokens > 0) {
+                lastInputTokens = response.usage.inputTokens;
+            }
             if (cancelRequested) break;
             const raw = response.content ?? "";
             if (response.error && raw.trim() === "") {
@@ -269,7 +466,17 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
                 if (cancelRequested) break;
                 messages.push({ role: "tool", toolName: call.name, content: "…" });
                 render();
+                const toolStarted = Date.now();
+                debugTrace({ kind: "tool_call", round, name: call.name, args: call.args });
                 const outcome = await runTool(call);
+                debugTrace({
+                    kind: "tool_result",
+                    round,
+                    name: call.name,
+                    isError: outcome.isError,
+                    elapsedMs: Date.now() - toolStarted,
+                    text: outcome.text,
+                });
                 const last = messages[messages.length - 1];
                 if (last && last.role === "tool") {
                     last.content = outcome.text;
@@ -304,26 +511,23 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
     }
 }
 
-/** What the agent knows about the loaded book: titles, source file, output folder. */
-function bookContext(): string {
-    if (!lastBookInfo) {
-        return "No book is loaded in the app: ask the user to open one (Open ebook) before reading, casting or generating.";
-    }
-    const chapterNames = lastBookInfo.chapters
-        .slice(0, 12)
-        .map((c) => `"${c.title}"`)
-        .join(", ");
-    const more = lastBookInfo.chapters.length > 12 ? `, … (${lastBookInfo.chapters.length} total)` : "";
-    return [
-        `BOOK IN THE APP: "${lastBookInfo.title}" — ${lastBookInfo.chapters.length} chapter(s): ${chapterNames}${more}.`,
-        `Source ebook file (pass it as 'path' to book action=load): ${state.epubPath ?? "(not available)"}`,
-        `Book output folder (pass it as 'dir' to the cast tool): ${state.bookDir ?? "(not available)"}`,
-    ].join("\n");
-}
-
 export function stopReply(): void {
     cancelRequested = true;
     activeProvider?.stop();
+}
+
+/** Ask the agent to write the register, close this session and open a new one. */
+export async function closeAndSummarize(render: () => void): Promise<void> {
+    if (busy) return;
+    if (!sessionId) return;
+    await sendMessage(CLOSE_PROMPT, render);
+    if (cancelRequested) return;
+    sessionClosed = true;
+    saveChat();
+    debugTrace({ kind: "session", event: "closed", sessionId });
+    await newSession();
+    debugTrace({ kind: "session", event: "new", sessionId });
+    render();
 }
 
 /** Free the memory of the agent's local model, or say why there is none to free. */
@@ -380,6 +584,101 @@ function messagesHtml(): string {
         .join("");
 }
 
+// ---------------------------------------------------------------------------
+// Characters whiteboard
+
+function engineShort(engine: string): string {
+    return engine
+        .replace("Qwen3-TTS-12Hz-", "Qwen ")
+        .replace("OuteTTS-1.0-", "OuteTTS ")
+        .replace("Audio8-TTS-Realistic", "Audio8");
+}
+
+function candidateMeasures(cand: CastCandidateView): string {
+    const m = cand.measures;
+    if (!m) return "";
+    const bits: string[] = [];
+    if (typeof m.seconds === "number") bits.push(`${m.seconds}s`);
+    if (typeof m.chars_per_second === "number") bits.push(`${m.chars_per_second} c/s`);
+    if (typeof m.median_f0_hz === "number") bits.push(`${Math.round(m.median_f0_hz)} Hz`);
+    return bits.join(" · ");
+}
+
+function audioTag(file: string | null | undefined): string {
+    if (!file) return "";
+    return `<audio controls preload="none" class="cand-audio" src="${escapeHtml(convertFileSrc(file))}"></audio>`;
+}
+
+function renderCandidateRow(character: CastCharacterView, cand: CastCandidateView): string {
+    const label = cand.note || cand.voice || "candidate";
+    const engine = cand.engine ? engineShort(cand.engine) : "book engine";
+    const voice = cand.voice || (cand.reference_audio ? "reference" : "");
+    const measures = candidateMeasures(cand);
+    return `<div class="cand-row" draggable="true" data-drag-char="${escapeHtml(character.id)}" data-drag-cand="${escapeHtml(cand.id)}">
+      <div class="cand-head">
+        <span class="cand-label">${escapeHtml(label)}</span>
+        <span class="cand-meta">${escapeHtml(engine)}${voice ? ` · ${escapeHtml(voice)}` : ""}${measures ? ` · ${escapeHtml(measures)}` : ""}</span>
+      </div>
+      ${audioTag(cand.file)}
+      <div class="cand-actions">
+        <button class="btn-primary cand-btn" data-use-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Assign this voice to the character">Use</button>
+        <button class="btn-secondary cand-btn" data-keep-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Keep in the voice archive for other characters">Keep</button>
+        <button class="btn-secondary cand-btn" data-del-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Discard this proposal">✕</button>
+      </div>
+    </div>`;
+}
+
+function renderCharacterRow(c: CastCharacterView): string {
+    const color = c.color || "#8a8a8a";
+    const name = c.name || c.id;
+    const voice = c.voice || (c.reference_audio ? "reference" : "");
+    const engine = c.engine ? engineShort(c.engine) : "book engine";
+    const assigned = voice ? `${engine} · ${voice}` : "voice to choose";
+    const byUser = c.voice_set_by === "user" ? " (chosen by you)" : "";
+    const candidates = (c.candidates ?? []).map((cand) => renderCandidateRow(c, cand)).join("");
+    return `<div class="char-row" data-drop-character="${escapeHtml(c.id)}">
+      <div class="char-line">
+        <span class="cast-dot" style="background:${escapeHtml(color)}"></span>
+        <div class="char-body">
+          <div class="char-name">${escapeHtml(name)}${c.role ? ` <span class="char-role">${escapeHtml(c.role)}</span>` : ""}</div>
+          ${c.description ? `<div class="char-desc">${escapeHtml(c.description)}</div>` : ""}
+          <div class="char-voice">${escapeHtml(assigned)}${escapeHtml(byUser)}</div>
+        </div>
+        <button class="btn-secondary char-configure" data-cast-edit="${escapeHtml(c.id)}" title="Set this character's engine, voice and parameters in Configuration">Configure</button>
+      </div>
+      ${candidates ? `<div class="cand-list">${candidates}</div>` : ""}
+    </div>`;
+}
+
+function archiveHtml(): string {
+    const archive = state.voiceArchive;
+    const voices = archive?.voices ?? [];
+    const rows = voices
+        .map((v) => {
+            const clip = v.reference_audio && archive ? `${archive.folder.replace(/[\\/]$/, "")}/${v.reference_audio}` : null;
+            return `<div class="cand-row archive-row">
+              <div class="cand-head">
+                <span class="cand-label">${escapeHtml(v.name)}</span>
+                <span class="cand-meta">${escapeHtml(v.engine_id ? engineShort(v.engine_id) : "")}${v.voice ? ` · ${escapeHtml(v.voice)}` : ""}${v.language ? ` · ${escapeHtml(v.language)}` : ""}</span>
+              </div>
+              ${v.description ? `<div class="char-desc">${escapeHtml(v.description)}</div>` : ""}
+              ${audioTag(clip)}
+              <div class="cand-actions">
+                <button class="btn-secondary cand-btn" data-del-archive="${escapeHtml(v.id)}" title="Delete this voice from the archive">Delete</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+    return `<details class="archive-box">
+      <summary>Voice archive (${voices.length}) — voices kept for reuse</summary>
+      <div class="btn-row" style="margin:6px 0">
+        <button class="btn-secondary" id="archive-open-folder">Open voices folder</button>
+        <span class="field-help">${escapeHtml(archive?.folder ?? "")}</span>
+      </div>
+      ${rows || `<p class="field-help">The archive is empty: keep a proposal with "Keep" or a recording with voice action=add.</p>`}
+    </details>`;
+}
+
 /** Characters pane content (the outer pane element is in renderAssistant). */
 export function renderCharactersPane(): string {
     const cast = state.bookCast;
@@ -405,55 +704,90 @@ export function renderCharactersPane(): string {
       </div>
       ${readingHtml}
       ${coverageHtml}
-      <div class="char-list">${rows}</div>`;
+      <div class="char-list">${rows}</div>
+      ${archiveHtml()}`;
 }
 
-function engineShort(engine: string): string {
-    return engine.replace("Qwen3-TTS-12Hz-", "Qwen ").replace("OuteTTS-1.0-", "OuteTTS ").replace("Audio8-TTS-Realistic", "Audio8");
+// ---------------------------------------------------------------------------
+// Chat pane
+
+/** Context usage of the conversation: provider count if known, estimate otherwise. */
+export interface ContextStats {
+    used: number;
+    window: number;
+    ratio: number;
+    warn: boolean;
+    danger: boolean;
 }
 
-function renderCharacterRow(c: CastCharacterView): string {
-    const color = c.color || "#8a8a8a";
-    const name = c.name || c.id;
-    const voice = c.voice || (c.reference_audio ? "reference" : "");
-    const engine = c.engine ? engineShort(c.engine) : "book engine";
-    const assigned = voice ? `${engine} · ${voice}` : "voice to choose";
-    const byUser = c.voice_set_by === "user" ? " (chosen by you)" : "";
-    return `<div class="char-row">
-      <span class="cast-dot" style="background:${escapeHtml(color)}"></span>
-      <div class="char-body">
-        <div class="char-name">${escapeHtml(name)}${c.role ? ` <span class="char-role">${escapeHtml(c.role)}</span>` : ""}</div>
-        ${c.description ? `<div class="char-desc">${escapeHtml(c.description)}</div>` : ""}
-        <div class="char-voice">${escapeHtml(assigned)}${escapeHtml(byUser)}</div>
-      </div>
-      <button class="btn-secondary char-configure" data-cast-edit="${escapeHtml(c.id)}" title="Set this character's engine, voice and parameters in Configuration">Configure</button>
-    </div>`;
+export const CTX_WARN = 0.7;
+export const CTX_DANGER = 0.85;
+
+export function computeContextStats(
+    provider: string,
+    model: string,
+    usedOverride: number,
+    estimated: number,
+): ContextStats | null {
+    if (!model) return null;
+    const entry = getContextWindow(provider, model);
+    const used = usedOverride > 0 ? usedOverride : estimated;
+    const contextWindow = entry.context;
+    if (!contextWindow || contextWindow <= 0) {
+        return { used, window: 0, ratio: 0, warn: false, danger: false };
+    }
+    const ratio = used / contextWindow;
+    return {
+        used,
+        window: contextWindow,
+        ratio,
+        warn: ratio >= CTX_WARN,
+        danger: ratio >= CTX_DANGER,
+    };
 }
 
-/** How much of the model's window the conversation is using, with a warning. */
-function contextUsageHtml(): string {
+function contextStatsHtml(): string {
     const settings = loadProviderSettings();
     const model =
         settings.provider === "manual"
             ? getActiveManualProfile()?.model || settings.model
             : settings.model;
-    if (!model) return "";
-    const entry = getContextWindow(settings.provider, model);
-    const used = estimateInputTokens("", {
+    const estimated = estimateInputTokens("", {
         systemPrompt: guideCache ?? "",
         messageHistory: providerHistory(messages),
     }).inputTokens;
-    if (!entry.context || entry.context <= 0) {
-        return `<p class="field-help">Context used: about ${formatContextNumber(used)} tokens.</p>`;
+    const stats = computeContextStats(settings.provider, model, lastInputTokens, estimated);
+    if (!stats) return "";
+    if (stats.window <= 0) {
+        return `<p class="field-help">Context used: about ${formatContextNumber(stats.used)} tokens.</p>`;
     }
-    const ratio = used / entry.context;
-    const warn =
-        ratio >= 0.75
-            ? " — close to the model's window: ask the agent to write what matters into the sheets, or start a new conversation."
-            : "";
-    return `<p class="field-help${ratio >= 0.75 ? " chat-context-warn" : ""}">Context used: about ${formatContextNumber(
-        used,
-    )} of ${formatContextNumber(entry.context)} tokens (${Math.round(ratio * 100)}%)${warn}</p>`;
+    const pct = Math.round(stats.ratio * 100);
+    const cls = stats.danger ? " chat-context-danger" : stats.warn ? " chat-context-warn" : "";
+    const advice = stats.warn
+        ? stats.danger
+            ? " — almost full: close the session now (the register keeps what matters)."
+            : " — getting full: close the session and summarize when this step is done."
+        : "";
+    return `<p class="field-help${cls}">Context: ${formatContextNumber(stats.used)} of ${formatContextNumber(stats.window)} tokens (${pct}%)${advice}</p>`;
+}
+
+function sessionTitle(id: string): string {
+    const found = sessionList.find((s) => s.id === id);
+    return found?.title || "New chat";
+}
+
+function sessionSelectHtml(): string {
+    if (sessionList.length === 0) return "";
+    return `<select class="select chat-session-select" id="chat-session-select" title="Conversations of this book">
+        ${sessionList
+            .map(
+                (s) =>
+                    `<option value="${escapeHtml(s.id)}"${s.id === sessionId ? " selected" : ""}>${escapeHtml(
+                        `${s.title} — ${new Date(s.updated_at || s.created_at).toLocaleString()}`,
+                    )}${s.closed ? " (closed)" : ""}</option>`,
+            )
+            .join("")}
+      </select>`;
 }
 
 /** Chat pane content (the outer pane element is in renderAssistant). */
@@ -467,10 +801,11 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
         : "No book loaded.";
     const web = webSearchEnabled();
     const status = statusMessage ? `<p class="field-help">${escapeHtml(statusMessage)}</p>` : "";
-    const usage = contextUsageHtml();
+    const usage = contextStatsHtml();
+    const title = sessionId ? sessionTitle(sessionId) : "New chat";
     return `
       <div class="assistant-pane-head">
-        <h2>Chat</h2>
+        <h2>Chat${sessionClosed ? " (closed)" : ""}</h2>
         <span class="cast-banner-actions">
           <button class="btn-secondary" id="assistant-web-toggle" title="${
               web
@@ -487,6 +822,13 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
       <div class="assistant-book-row">
         <span class="field-help">${bookLine}</span>
         <button class="btn-secondary" id="assistant-open-book-btn">Open ebook…</button>
+      </div>
+      <div class="chat-session-row">
+        <span class="chat-session-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+        ${sessionSelectHtml()}
+        <button class="btn-secondary" id="chat-new-btn" ${busy || state.generationRunning ? "disabled" : ""} title="Start a new conversation">New chat</button>
+        <button class="btn-secondary" id="chat-close-summarize-btn" ${busy || state.generationRunning ? "disabled" : ""} title="Let the agent write the register, then start a new conversation">Close &amp; summarize</button>
+        <button class="btn-secondary" id="chat-delete-btn" ${busy ? "disabled" : ""} title="Delete this conversation">✕</button>
       </div>
       ${status}
       ${usage}
@@ -580,9 +922,126 @@ function attachDivider(render: () => void): void {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Candidates and archive actions
+
+async function castAction(
+    command: string,
+    args: Record<string, unknown>,
+    render: () => void,
+): Promise<void> {
+    try {
+        const result = await invoke<{ ok: boolean; errors?: string[]; notice?: string }>(command, args);
+        if (!result.ok) {
+            alert(`Cannot do that:\n${(result.errors ?? []).join("\n")}`);
+            return;
+        }
+        if (result.notice) state.assistantNotices.push(result.notice);
+        if (state.bookDir) state.bookCast = await loadBookCast(state.bookDir);
+    } catch (e) {
+        alert(`Failed: ${e}`);
+    }
+    render();
+}
+
+function attachCandidateHandlers(render: () => void): void {
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-use-cand]"))) {
+        btn.addEventListener("click", () => {
+            void castAction(
+                "cast_use_candidate",
+                {
+                    bookDir: state.bookDir,
+                    characterId: btn.dataset.character,
+                    candidateId: btn.dataset.useCand,
+                },
+                render,
+            );
+        });
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-keep-cand]"))) {
+        btn.addEventListener("click", () => {
+            void castAction(
+                "cast_keep_candidate",
+                {
+                    bookDir: state.bookDir,
+                    characterId: btn.dataset.character,
+                    candidateId: btn.dataset.keepCand,
+                },
+                render,
+            ).then(() => refreshVoiceArchive()).then(() => render());
+        });
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-del-cand]"))) {
+        btn.addEventListener("click", () => {
+            void castAction(
+                "cast_remove_candidate",
+                {
+                    bookDir: state.bookDir,
+                    characterId: btn.dataset.character,
+                    candidateId: btn.dataset.delCand,
+                },
+                render,
+            );
+        });
+    }
+    // Drag a proposal from one character to another.
+    let dragPayload: { char: string; cand: string } | null = null;
+    for (const row of Array.from(document.querySelectorAll<HTMLElement>("[data-drag-cand]"))) {
+        row.addEventListener("dragstart", (e) => {
+            dragPayload = { char: row.dataset.dragChar ?? "", cand: row.dataset.dragCand ?? "" };
+            e.dataTransfer?.setData("text/plain", `${dragPayload.char}|${dragPayload.cand}`);
+        });
+    }
+    for (const charRow of Array.from(document.querySelectorAll<HTMLElement>("[data-drop-character]"))) {
+        charRow.addEventListener("dragover", (e) => {
+            if (dragPayload) e.preventDefault();
+        });
+        charRow.addEventListener("drop", (e) => {
+            e.preventDefault();
+            const target = charRow.dataset.dropCharacter ?? "";
+            if (!dragPayload || !target || dragPayload.char === target) return;
+            const payload = dragPayload;
+            dragPayload = null;
+            void castAction(
+                "cast_move_candidate",
+                {
+                    bookDir: state.bookDir,
+                    fromCharacter: payload.char,
+                    candidateId: payload.cand,
+                    toCharacter: target,
+                },
+                render,
+            );
+        });
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-del-archive]"))) {
+        btn.addEventListener("click", async () => {
+            if (!confirm("Delete this voice from the archive?")) return;
+            try {
+                await invoke("voice_archive_remove", { id: btn.dataset.delArchive });
+                await refreshVoiceArchive();
+            } catch (e) {
+                alert(`Could not delete: ${e}`);
+            }
+            render();
+        });
+    }
+    const openArchive = document.getElementById("archive-open-folder");
+    if (openArchive) {
+        openArchive.addEventListener("click", async () => {
+            try {
+                await invoke("open_library_folder", { path: state.voiceArchive?.folder ?? null });
+            } catch (e) {
+                alert(`Could not open the folder: ${e}`);
+            }
+        });
+    }
+}
+
 export function attachChatListeners(render: () => void): void {
     void ensureChatLoaded(render);
     attachDivider(render);
+    attachCandidateHandlers(render);
 
     const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
     const sendBtn = document.getElementById("chat-send-btn");
@@ -651,6 +1110,49 @@ export function attachChatListeners(render: () => void): void {
         btn.addEventListener("click", () => {
             state.pendingCastEdit = btn.dataset.castEdit ?? null;
             state.currentPanel = "configuration";
+            render();
+        });
+    }
+
+    // Sessions: new, reopen, delete, close & summarize.
+    const newBtn = document.getElementById("chat-new-btn");
+    if (newBtn) {
+        newBtn.addEventListener("click", async () => {
+            if (busy) return;
+            await newSession();
+            render();
+        });
+    }
+    const closeBtn = document.getElementById("chat-close-summarize-btn");
+    if (closeBtn) {
+        closeBtn.addEventListener("click", () => {
+            void closeAndSummarize(render);
+        });
+    }
+    const deleteBtn = document.getElementById("chat-delete-btn");
+    if (deleteBtn) {
+        deleteBtn.addEventListener("click", async () => {
+            if (busy || !sessionId) return;
+            if (!confirm("Delete this conversation? Its debug trace is deleted too.")) return;
+            const id = sessionId;
+            try {
+                await invoke("assistant_session_delete", { bookKey: chatKey(), sessionId: id });
+            } catch (e) {
+                alert(`Could not delete: ${e}`);
+                return;
+            }
+            await reloadSessionList();
+            const pick = sessionList.find((s) => !s.closed) ?? sessionList[0];
+            if (pick) await openSession(pick.id);
+            else await newSession();
+            render();
+        });
+    }
+    const select = document.getElementById("chat-session-select") as HTMLSelectElement | null;
+    if (select) {
+        select.addEventListener("change", async () => {
+            if (busy || !select.value) return;
+            await openSession(select.value);
             render();
         });
     }

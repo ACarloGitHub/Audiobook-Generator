@@ -2,6 +2,7 @@ use tauri::{Emitter, Manager};
 
 mod ai_http;
 pub mod agent_guide;
+pub mod assistant_store;
 pub mod audio_check;
 pub mod audio_profile;
 pub mod aurawrite;
@@ -143,6 +144,22 @@ pub fn run() {
             commands::assistant_chat_load,
             commands::assistant_chat_save,
             commands::assistant_release_model,
+            commands::get_library_dir,
+            commands::set_library_dir,
+            commands::open_library_folder,
+            commands::assistant_sessions_list,
+            commands::assistant_session_load,
+            commands::assistant_session_save,
+            commands::assistant_session_delete,
+            commands::assistant_debug_append,
+            commands::assistant_register_load,
+            commands::assistant_register_save,
+            commands::cast_use_candidate,
+            commands::cast_remove_candidate,
+            commands::cast_move_candidate,
+            commands::cast_keep_candidate,
+            commands::voice_archive_list,
+            commands::voice_archive_remove,
             web_tools::web_search,
             web_tools::web_fetch,
             commands::list_models,

@@ -10,6 +10,11 @@ static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// stays in the fixed app data dir; only the GBs move).
 static STORAGE_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 
+/// User-chosen library folder: holds `Books/` (finished audiobooks) and
+/// `Reference_Voices/` (the voice toolbox). None until the user chooses it
+/// (the agent asks the first time it talks to the user).
+static LIBRARY_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
 pub fn set_app_data_dir(path: PathBuf) {
     let _ = APP_DATA_DIR.set(path);
 }
@@ -59,18 +64,83 @@ pub fn load_storage_override() {
             }
         }
     }
+    if let Some(dir) = json.get("library_dir").and_then(|v| v.as_str()) {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            eprintln!("[paths] library folder from settings: {}", dir);
+            if let Ok(mut g) = LIBRARY_OVERRIDE.write() {
+                *g = Some(PathBuf::from(dir));
+            }
+        }
+    }
+}
+
+/// Patch one key in settings.json, keeping the others.
+fn patch_setting(key: &str, value: Option<&str>) -> std::io::Result<()> {
+    let mut settings: serde_json::Value = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let obj = settings.as_object_mut().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "settings.json is not an object")
+    })?;
+    match value {
+        Some(v) => {
+            obj.insert(key.to_string(), serde_json::json!(v));
+        }
+        None => {
+            obj.remove(key);
+        }
+    }
+    std::fs::write(settings_path(), settings.to_string())
 }
 
 /// Persist (or clear) the storage override in settings.json and apply it.
 pub fn save_storage_override(dir: Option<PathBuf>) -> std::io::Result<()> {
-    let settings = match &dir {
-        Some(d) => serde_json::json!({ "storage_dir": d.to_string_lossy() }),
-        None => serde_json::json!({}),
-    };
+    patch_setting("storage_dir", dir.as_ref().map(|d| d.to_string_lossy().into_owned()).as_deref())?;
     if let Ok(mut g) = STORAGE_OVERRIDE.write() {
         *g = dir;
     }
-    std::fs::write(settings_path(), settings.to_string())
+    Ok(())
+}
+
+/// The library folder chosen by the user, when set.
+pub fn library_dir() -> Option<PathBuf> {
+    LIBRARY_OVERRIDE.read().ok().and_then(|g| g.clone())
+}
+
+/// Choose (or clear) the library folder: creates `Books/` and
+/// `Reference_Voices/`; the first time, copies any voices from the old hidden
+/// app-data archive so nothing is lost. Persisted in settings.json.
+pub fn save_library_override(dir: Option<PathBuf>) -> std::io::Result<()> {
+    if let Some(lib) = &dir {
+        std::fs::create_dir_all(lib.join("Books"))?;
+        std::fs::create_dir_all(lib.join("Reference_Voices"))?;
+        let old = app_data_dir().join("Reference_Voices");
+        let new = lib.join("Reference_Voices");
+        if old.exists() && !new.join("voices.json").exists() {
+            copy_dir_entries(&old, &new);
+        }
+    }
+    patch_setting("library_dir", dir.as_ref().map(|d| d.to_string_lossy().into_owned()).as_deref())?;
+    if let Ok(mut g) = LIBRARY_OVERRIDE.write() {
+        *g = dir;
+    }
+    Ok(())
+}
+
+fn copy_dir_entries(from: &std::path::Path, to: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(from) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_file() {
+            let _ = std::fs::copy(&path, &target);
+        } else if path.is_dir() {
+            let _ = std::fs::create_dir_all(&target);
+            copy_dir_entries(&path, &target);
+        }
+    }
 }
 
 pub fn models_dir() -> PathBuf {
@@ -82,13 +152,18 @@ pub fn ffmpeg_dir() -> PathBuf {
 }
 
 pub fn reference_voices_dir() -> PathBuf {
-    app_data_dir().join("Reference_Voices")
+    library_dir()
+        .map(|lib| lib.join("Reference_Voices"))
+        .unwrap_or_else(|| app_data_dir().join("Reference_Voices"))
 }
 
 /// Root folder for finished audiobooks. Deliberately a visible place (the
 /// user's Documents folder), not the hidden app-data directory: users must be
 /// able to find their books with the file manager.
 pub fn audiobooks_dir() -> PathBuf {
+    if let Some(lib) = library_dir() {
+        return lib.join("Books");
+    }
     dirs::document_dir()
         .or_else(dirs::audio_dir)
         .unwrap_or_else(app_data_dir)
@@ -96,6 +171,9 @@ pub fn audiobooks_dir() -> PathBuf {
 }
 
 pub fn output_base_dir() -> PathBuf {
+    if let Some(lib) = library_dir() {
+        return lib.join("Books");
+    }
     app_data_dir().join("Generated_Audiobooks")
 }
 

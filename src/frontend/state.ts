@@ -64,12 +64,33 @@ export interface AppState {
   assistantNotices: string[];
   /** Character to open in Configuration (set by the character panel shortcut). */
   pendingCastEdit: string | null;
+  /** Library folder chosen by the user (books + voices), null until chosen. */
+  libraryDir: string | null;
+  /** Reusable voice archive (toolbox) shown in the Characters panel. */
+  voiceArchive: { folder: string; voices: VoiceArchiveEntry[] } | null;
 }
 
 export interface CastDirectionView {
   controls?: Record<string, number> | null;
   accents?: Record<string, number> | null;
   instruct?: string | null;
+}
+
+export interface CastCandidateView {
+  id: string;
+  engine?: string | null;
+  voice?: string | null;
+  voice_ref?: string | null;
+  reference_audio?: string | null;
+  file?: string | null;
+  note?: string | null;
+  measures?: {
+    seconds?: number | null;
+    chars_per_second?: number | null;
+    level_dbfs?: number | null;
+    median_f0_hz?: number | null;
+  } | null;
+  created_at?: string | null;
 }
 
 export interface CastCharacterView {
@@ -87,6 +108,17 @@ export interface CastCharacterView {
   description?: string | null;
   notes?: string | null;
   voice_set_by?: string | null;
+  candidates?: CastCandidateView[] | null;
+}
+
+export interface VoiceArchiveEntry {
+  id: string;
+  name: string;
+  description?: string | null;
+  engine_id?: string | null;
+  language?: string | null;
+  voice?: string | null;
+  reference_audio?: string | null;
 }
 
 export interface CastView {
@@ -189,6 +221,8 @@ export const state: AppState = {
   castDraftBaseline: null,
   assistantNotices: [],
   pendingCastEdit: null,
+  libraryDir: null,
+  voiceArchive: null,
 };
 
 export const SEPARATOR_OPTIONS = [

@@ -114,8 +114,8 @@ function renderPreferencesCard(): string {
   const preserveThinking = settings.preserveThinking !== false;
 
   return `
-    <div class="card" id="ai-prefs-section">
-      <h2>Preferences — model connection</h2>
+    <details class="card" id="ai-prefs-details"${view.prefsOpen ? " open" : ""}>
+      <summary class="prefs-summary">Preferences — model connection</summary>
       <p class="field-help">
         Connect an AI model for the Assistant. Use a cloud provider with an API key, or a local
         server (Ollama, LM Studio, or any OpenAI-compatible server) by address and port.
@@ -181,7 +181,7 @@ function renderPreferencesCard(): string {
         </label>
         <p class="field-help">Pass the previous turns' reasoning back with the history (DeepSeek reasoning_content, Ollama history text).</p>
       </div>
-    </div>
+    </details>
   `;
 }
 

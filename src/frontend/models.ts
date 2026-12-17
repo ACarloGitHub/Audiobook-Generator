@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { escapeHtml, hardwareLine } from "./helpers";
 import { renderEngineStrip } from "./engine-strip";
+import { state } from "./state";
 import type { EngineStatus, ModelListEntry } from "./types";
 
 export async function loadModels(): Promise<ModelListEntry[]> {
@@ -120,6 +121,13 @@ Not installed: ${missingCount}</textarea>
         </label>
       </div>
       <p class="field-help" id="storage-status"></p>
+      <h2 style="margin-top:16px">Library folder (books + voices)</h2>
+      <p class="field-help" id="library-path-display">Loading library folder…</p>
+      <div class="row" style="align-items: center; gap: 8px; margin-bottom: 8px;">
+        <button class="btn-secondary" id="library-change-btn">📁 Change library folder…</button>
+        <button class="btn-secondary" id="library-open-btn">Open folder</button>
+      </div>
+      <p class="field-help" id="library-status"></p>
       <table class="models-table">
         <thead>
           <tr>
@@ -348,6 +356,49 @@ export function attachModelsListeners(refresh: () => Promise<void>): void {
   document.getElementById("storage-reset-btn")?.addEventListener("click", async () => {
     await applyStorageChange(null);
   });
+
+  // Library folder: books and the reusable voice archive live here.
+  const refreshLibraryDisplay = async () => {
+    const el = document.getElementById("library-path-display");
+    try {
+      const info = await invoke<{ current: string | null }>("get_library_dir");
+      state.libraryDir = info.current ?? null;
+      if (el) {
+        el.textContent = info.current
+          ? `Library folder: ${info.current} (Books/ and Reference_Voices/ inside)`
+          : "Library folder: not set yet. The agent asks the user the first time; or choose it here.";
+      }
+    } catch {
+      if (el) el.textContent = "Library folder: unknown";
+    }
+  };
+  const setLibraryStatus = (msg: string) => {
+    const el = document.getElementById("library-status");
+    if (el) el.textContent = msg;
+  };
+  document.getElementById("library-change-btn")?.addEventListener("click", async () => {
+    const chosen = await openDialog({ directory: true, title: "Choose the library folder for books and voices" });
+    if (typeof chosen === "string" && chosen.length > 0) {
+      try {
+        setLibraryStatus("Applying…");
+        const info = await invoke<{ current: string | null }>("set_library_dir", { path: chosen });
+        state.libraryDir = info.current ?? null;
+        window.dispatchEvent(new CustomEvent("library-changed"));
+        await refreshLibraryDisplay();
+        setLibraryStatus("Library folder set.");
+      } catch (e) {
+        setLibraryStatus(`Failed to change library folder: ${e}`);
+      }
+    }
+  });
+  document.getElementById("library-open-btn")?.addEventListener("click", async () => {
+    try {
+      await invoke("open_library_folder", { path: null });
+    } catch (e) {
+      setLibraryStatus(`Failed to open the folder: ${e}`);
+    }
+  });
+  void refreshLibraryDisplay();
 
   void refreshStorageDisplay();
 

@@ -123,6 +123,36 @@ pub struct CastMember {
     /// Default direction for this character; a mark may override it.
     #[serde(default)]
     pub direction: Option<Direction>,
+    /// Voice proposals for this character (from an audition round): shown in the
+    /// Characters panel under the character until the user chooses or removes them.
+    #[serde(default)]
+    pub candidates: Option<Vec<CastCandidate>>,
+}
+
+/// One voice proposal for a character: a preset, an archive voice or a clip,
+/// with the audition sample and its measures.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CastCandidate {
+    pub id: String,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
+    #[serde(default)]
+    pub voice_ref: Option<String>,
+    #[serde(default)]
+    pub reference_audio: Option<String>,
+    /// Audition sample file (full path).
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Short description of the proposal (words, not measured).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Measures of the sample: seconds, chars_per_second, level, pitch.
+    #[serde(default)]
+    pub measures: Option<serde_json::Value>,
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1346,6 +1376,7 @@ mod tests {
             description: None,
             notes: None,
             voice_set_by: None,
+            candidates: None,
             voice_ref: None,
             voice: Some("Ginevra_it_F_1".into()),
             reference_audio: None,
@@ -1685,6 +1716,7 @@ mod tests {
                 description: None,
                 notes: None,
                 voice_set_by: None,
+                candidates: None,
                 voice_ref: Some("anziano-solenne".into()),
                 voice: None,
                 reference_audio: None,
@@ -1723,6 +1755,17 @@ mod tests {
                 description: Some("giovane, voce chiara".into()),
                 notes: Some("parla piano".into()),
                 voice_set_by: Some("user".into()),
+                candidates: Some(vec![CastCandidate {
+                    id: "cand-1".into(),
+                    engine: Some("ZONOS3-Mini".into()),
+                    voice: Some("Lorenzo_it_M_1".into()),
+                    voice_ref: None,
+                    reference_audio: None,
+                    file: Some("/tmp/cand-1.wav".into()),
+                    note: Some("Lorenzo".into()),
+                    measures: Some(serde_json::json!({ "seconds": 4.2, "chars_per_second": 14.1 })),
+                    created_at: Some("now".into()),
+                }]),
                 voice_ref: None,
                 voice: Some("Ginevra_it_F_1".into()),
                 reference_audio: None,
@@ -1732,6 +1775,10 @@ mod tests {
         save_cast(&dir, &cast).unwrap();
         let back = load_cast(&dir).unwrap();
         assert_eq!(back.cast[0].role.as_deref(), Some("Protagonista"));
+        let candidates = back.cast[0].candidates.as_ref().expect("candidates survive the save");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].voice.as_deref(), Some("Lorenzo_it_M_1"));
+        assert_eq!(candidates[0].file.as_deref(), Some("/tmp/cand-1.wav"));
         assert_eq!(back.cast[0].color.as_deref(), Some("#c0504d"));
         assert_eq!(back.cast[0].description.as_deref(), Some("giovane, voce chiara"));
         assert_eq!(back.cast[0].notes.as_deref(), Some("parla piano"));
@@ -1968,6 +2015,7 @@ mod tests {
                         description: None,
                         notes: None,
                         voice_set_by: None,
+                        candidates: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -1984,6 +2032,7 @@ mod tests {
                         description: None,
                         notes: None,
                         voice_set_by: None,
+                        candidates: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -2044,6 +2093,7 @@ mod tests {
                     description: None,
                     notes: None,
                     voice_set_by: None,
+                    candidates: None,
                     voice_ref: Some("nonno-solenne".into()),
                     voice: None,
                     reference_audio: None,
@@ -2088,6 +2138,7 @@ mod tests {
             description: None,
             notes: None,
             voice_set_by: None,
+            candidates: None,
             voice_ref: None,
             voice: Some("serena".into()),
             reference_audio: None,
@@ -2315,6 +2366,7 @@ mod tests {
                         description: None,
                         notes: None,
                         voice_set_by: None,
+                        candidates: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -2331,6 +2383,7 @@ mod tests {
                         description: None,
                         notes: None,
                         voice_set_by: None,
+                        candidates: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -2414,6 +2467,7 @@ mod tests {
                     description: None,
                     notes: None,
                     voice_set_by: None,
+                    candidates: None,
                     voice_ref: None,
                     voice: Some("Ginevra_it_F_1".into()),
                     reference_audio: None,

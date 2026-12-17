@@ -448,9 +448,19 @@ async function refreshModelList(): Promise<ModelListEntry[]> {
   return modelList;
 }
 
+async function refreshLibraryDir(): Promise<void> {
+  try {
+    const info = await invoke<{ current: string | null }>("get_library_dir");
+    state.libraryDir = info.current ?? null;
+  } catch {
+    state.libraryDir = null;
+  }
+}
+
 async function refreshAll(): Promise<void> {
   await refreshEngineStatus();
   await refreshModelList();
+  await refreshLibraryDir();
 }
 
 async function main(): Promise<void> {
@@ -487,6 +497,9 @@ async function main(): Promise<void> {
   window.addEventListener("book:open-requested", (e) => {
     const detail = (e as CustomEvent<{ path: string }>).detail;
     void openBookFromAssistant(detail.path);
+  });
+  window.addEventListener("library-changed", () => {
+    void refreshLibraryDir().then(() => render());
   });
   window.addEventListener("history:refresh-requested", () => void refreshHistory());
   window.addEventListener("history:open-job", (e) => {
