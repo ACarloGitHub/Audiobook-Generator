@@ -763,6 +763,11 @@ mod tests {
                 engine: Some("Qwen3-TTS-12Hz-0.6B-CustomVoice".into()),
                 language: Some("Italian".into()),
                 params: Some(HashMap::from([("temperature".into(), "0.4".into())])),
+                color: Some("#c0504d".into()),
+                role: Some("Protagonista".into()),
+                description: None,
+                notes: None,
+                voice_set_by: Some("user".into()),
                 voice_ref: None,
                 voice: Some("Serena".into()),
                 reference_audio: None,
@@ -786,6 +791,9 @@ mod tests {
                 .map(String::as_str),
             Some("0.4")
         );
+        assert_eq!(back.cast[0].color.as_deref(), Some("#c0504d"));
+        assert_eq!(back.cast[0].role.as_deref(), Some("Protagonista"));
+        assert_eq!(back.cast[0].voice_set_by.as_deref(), Some("user"));
         let _ = ChapterMarks {
             version: 1,
             chapter: "Canto I".into(),

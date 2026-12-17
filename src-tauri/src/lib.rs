@@ -133,6 +133,7 @@ pub fn run() {
             commands::zonos_steer_installed,
             commands::zonos_voice_controls,
             commands::get_cli_exe_path,
+            commands::cast_for_book,
             commands::list_models,
             commands::is_model_installed,
             commands::download_model,

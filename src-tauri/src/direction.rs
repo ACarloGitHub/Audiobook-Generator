@@ -56,6 +56,20 @@ pub struct Meta {
     /// Chapter lengths when the file was written, to notice a different edition.
     #[serde(default)]
     pub chapters: Vec<ChapterLength>,
+    /// How far the reading/scansion got, so it can be resumed later.
+    #[serde(default)]
+    pub reading: Option<ReadingProgress>,
+}
+
+/// A free reminder of where the chapter-by-chapter reading arrived.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadingProgress {
+    /// Chapter title the reading reached.
+    #[serde(default)]
+    pub chapter: Option<String>,
+    /// Free note the agent leaves for itself about where it got to.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +94,21 @@ pub struct CastMember {
     /// `extra`. Empty = the session's parameters when the engine matches.
     #[serde(default)]
     pub params: Option<std::collections::HashMap<String, String>>,
+    /// Character sheet (filled by the agent while it reads): what the role is,
+    /// a description of the voice/person, free notes, and the colour the UI
+    /// uses to tell characters apart.
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Who picked this character's voice: "user" (a decision the agent must
+    /// not re-discuss) or "agent".
+    #[serde(default)]
+    pub voice_set_by: Option<String>,
     /// Id of an entry in the reusable voice archive. Resolved to `voice` or
     /// `reference_audio` before validation, so the archive stays the single
     /// place a voice is described and reused.
@@ -1312,6 +1341,11 @@ mod tests {
             engine: None,
             language: None,
             params: None,
+            color: None,
+            role: None,
+            description: None,
+            notes: None,
+            voice_set_by: None,
             voice_ref: None,
             voice: Some("Ginevra_it_F_1".into()),
             reference_audio: None,
@@ -1646,6 +1680,11 @@ mod tests {
                 engine: None,
                 language: None,
                 params: None,
+                color: None,
+                role: None,
+                description: None,
+                notes: None,
+                voice_set_by: None,
                 voice_ref: Some("anziano-solenne".into()),
                 voice: None,
                 reference_audio: None,
@@ -1657,6 +1696,60 @@ mod tests {
         let back = load_cast(&dir).unwrap();
         assert_eq!(back.cast.len(), 1);
         assert_eq!(back.cast[0].voice_ref.as_deref(), Some("anziano-solenne"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_sheet_and_the_reading_position_round_trip() {
+        let dir = temp_book("sheet");
+        let cast = CastFile {
+            version: 1,
+            meta: Meta {
+                reading: Some(ReadingProgress {
+                    chapter: Some("Canto III".into()),
+                    note: Some("letto fino a capitolo 3".into()),
+                }),
+                ..Meta::default()
+            },
+            default_speaker: Some("marta".into()),
+            cast: vec![CastMember {
+                id: "marta".into(),
+                name: Some("Marta".into()),
+                engine: None,
+                language: None,
+                params: None,
+                color: Some("#c0504d".into()),
+                role: Some("Protagonista".into()),
+                description: Some("giovane, voce chiara".into()),
+                notes: Some("parla piano".into()),
+                voice_set_by: Some("user".into()),
+                voice_ref: None,
+                voice: Some("Ginevra_it_F_1".into()),
+                reference_audio: None,
+                direction: None,
+            }],
+        };
+        save_cast(&dir, &cast).unwrap();
+        let back = load_cast(&dir).unwrap();
+        assert_eq!(back.cast[0].role.as_deref(), Some("Protagonista"));
+        assert_eq!(back.cast[0].color.as_deref(), Some("#c0504d"));
+        assert_eq!(back.cast[0].description.as_deref(), Some("giovane, voce chiara"));
+        assert_eq!(back.cast[0].notes.as_deref(), Some("parla piano"));
+        assert_eq!(back.cast[0].voice_set_by.as_deref(), Some("user"));
+        assert_eq!(
+            back.meta
+                .reading
+                .as_ref()
+                .and_then(|r| r.chapter.as_deref()),
+            Some("Canto III")
+        );
+        assert_eq!(
+            back.meta
+                .reading
+                .as_ref()
+                .and_then(|r| r.note.as_deref()),
+            Some("letto fino a capitolo 3")
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1870,6 +1963,11 @@ mod tests {
                         engine: None,
                         language: None,
                         params: None,
+                        color: None,
+                        role: None,
+                        description: None,
+                        notes: None,
+                        voice_set_by: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -1881,6 +1979,11 @@ mod tests {
                         engine: None,
                         language: None,
                         params: None,
+                        color: None,
+                        role: None,
+                        description: None,
+                        notes: None,
+                        voice_set_by: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -1936,6 +2039,11 @@ mod tests {
                     engine: None,
                     language: None,
                     params: None,
+                    color: None,
+                    role: None,
+                    description: None,
+                    notes: None,
+                    voice_set_by: None,
                     voice_ref: Some("nonno-solenne".into()),
                     voice: None,
                     reference_audio: None,
@@ -1975,6 +2083,11 @@ mod tests {
             engine: None,
             language: None,
             params: None,
+            color: None,
+            role: None,
+            description: None,
+            notes: None,
+            voice_set_by: None,
             voice_ref: None,
             voice: Some("serena".into()),
             reference_audio: None,
@@ -2197,6 +2310,11 @@ mod tests {
                         engine: None,
                         language: None,
                         params: None,
+                        color: None,
+                        role: None,
+                        description: None,
+                        notes: None,
+                        voice_set_by: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -2208,6 +2326,11 @@ mod tests {
                         engine: None,
                         language: None,
                         params: None,
+                        color: None,
+                        role: None,
+                        description: None,
+                        notes: None,
+                        voice_set_by: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -2286,6 +2409,11 @@ mod tests {
                         m.insert("temperature".to_string(), "0.4".to_string());
                         m
                     }),
+                    color: None,
+                    role: None,
+                    description: None,
+                    notes: None,
+                    voice_set_by: None,
                     voice_ref: None,
                     voice: Some("Ginevra_it_F_1".into()),
                     reference_audio: None,

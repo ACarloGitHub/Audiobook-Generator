@@ -1339,6 +1339,71 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
                 "coverage": cast_coverage_json(&rows),
             }))?)
         }
+        // A character's sheet and the reading reminder, filled while reading.
+        // Kept apart from `set` so the agent can update one sheet without
+        // rewriting the whole cast.
+        "sheet" => {
+            let dir = dir.context(
+                "no 'dir' given and no output_dir in the session: say where the book folder is", )?;
+            let mut cast = direction::load_cast(&dir).with_context(|| {
+                "no cast yet: run action=set with the characters before filling the sheets"
+            })?;
+            let mut touched = false;
+            if let Some(reading) = args.get("reading") {
+                let chapter = reading .get("chapter") .and_then(|v| v.as_str()) .map(str::trim) .filter(|s| !s.is_empty()) .map(str::to_string);
+                let note = reading .get("note") .and_then(|v| v.as_str()) .map(str::to_string);
+                cast.meta.reading = Some(direction::ReadingProgress { chapter, note });
+                touched = true;
+            }
+            let sheets: Vec<serde_json::Value> = match args.get("sheets") {
+                Some(v) => v .as_array() .cloned() .context("'sheets' must be an array of sheets")?,
+                None => match args.get("id").and_then(|v| v.as_str()) {
+                    Some(_) => vec![args.clone()],
+                    None => Vec::new(),
+                },
+            };
+            for fields in &sheets {
+                let Some(id) = fields .get("id") .and_then(|v| v.as_str()) .map(str::trim) .filter(|s| !s.is_empty()) else {
+                    bail!("each sheet needs its character 'id'");
+                };
+                let Some(index) = cast.cast.iter().position(|m| m.id == id) else {
+                    let ids: Vec<&str> = cast.cast.iter().map(|m| m.id.as_str()).collect();
+                    bail!("cast '{id}' is not in the cast; ids: {}", ids.join(", "));
+                };
+                let member = &mut cast.cast[index];
+                let text_field = |key: &str| {
+                    fields .get(key) .and_then(|v| v.as_str()) .map(|s| s.trim().to_string()) .filter(|s| !s.is_empty())
+                };
+                if let Some(name) = text_field("name") {
+                    member.name = Some(name);
+                }
+                if let Some(role) = text_field("role") {
+                    member.role = Some(role);
+                }
+                if let Some(description) = text_field("description") {
+                    member.description = Some(description);
+                }
+                if let Some(notes) = text_field("notes") {
+                    member.notes = Some(notes);
+                }
+                if let Some(color) = text_field("color") {
+                    member.color = Some(color);
+                }
+                touched = true;
+            }
+            if !touched {
+                bail!(
+                    "nothing to write: give a character 'id' with its sheet fields, or 'reading'"
+                );
+            }
+            direction::save_cast(&dir, &cast)?;
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "file": direction::cast_path(&dir).to_string_lossy().to_string(),
+                "cast": cast.cast,
+                "reading": cast.meta.reading,
+            }))?)
+        }
         "show" => {
             let dir = dir.context("no 'dir' given and no output_dir in the session")?;
             if let Some(chapter) = args.get("chapter").and_then(|v| v.as_str()) {
@@ -2576,7 +2641,7 @@ RECORD WHAT THE USER HEARS: after any listening, write one row with `voice actio
 
 WORK ORDER FOR A BOOK WITH A CAST:
 1. `book action=load`, then `book action=chapters`; read chapter by chapter with `book action=text` (paged) - never the whole book at once.
-2. Write the cast once: `cast action=set`. A character may name its own engine ("engine"); without it the book engine applies. Verify every quotation with `book action=find` before anchoring a mark to it.
+2. Write the cast once: `cast action=set`. A character may name its own engine ("engine"); without it the book engine applies. As you read, fill the sheets with `cast action=sheet` (role, description, notes, colour) and leave your reading position there. Verify every quotation with `book action=find` before anchoring a mark to it.
 3. Chapter by chapter: `cast action=add`, then `cast action=validate`; fix what it reports before generating.
 4. Direction is written in the chosen engine's own language: ZONOS3-Mini `controls`/`accents`, Qwen3-TTS and VoxCPM2 `instruct` (descriptions in English), Audio8 and OuteTTS none. If the engine ignores a direction, say so.
 5. `generate action=start`, then poll `generate action=status`. Read the verdict: if chapters are missing, tell the user which and why, ask whether to retry, then `recover action=retry` and `recover action=merge`."#;
@@ -2866,7 +2931,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "configure",
-            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set, describe, ctx, guide. WORK IN THIS ORDER, or you will set a parameter the mode ignores: (1) list_engines and choose the VARIANT deliberately — get_parameters returns a 'variants' block with the installed ones and their weight; never take the first entry of a list; (2) set with the engine id; (3) read 'modes': each engine declares the voice modes it has, with what each one requires, which are optional, and in which language a description must be written — VoxCPM2 and Qwen3-TTS Voice Design descriptions go in ENGLISH. The active mode is marked; satisfy its requirements first, because a mode chosen with something missing is refused before the engine starts, with the missing piece named; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the cursors the engine declares with id, label, group, range and safe range: read it before shaping a voice. 'complaint_map' is the user's own file of complaints and what was changed: read it when the user complains instead of guessing a knob. 'quality_notes' is the user's own verdicts on voices, engines and languages: read it before proposing a voice; written only with voice action=note. get_parameters is COMPACT by default: it carries what you act on. Ask detail=full only when you need the prose (the measured effect of every dose, the whole forge table). action=describe prints the whole sheet of one engine as readable text, one call, no engine started. action=ctx prints what every tool response costs in characters and estimated tokens. action=guide prints the agent guide again. Unknown parameter names and out-of-range values are rejected with the accepted range.",
+            "description": "Configure the synthesis session (engine, voice, language, reference audio/transcript, engine parameters). Settings persist across calls. Actions: list_engines, list_voices, get_parameters, set, describe, ctx, guide. WORK IN THIS ORDER: (1) list_engines and choose the VARIANT deliberately — get_parameters 'variants' lists the installed ones and their weight; never take the first entry; (2) set with the engine id; (3) read 'modes': each engine declares its voice modes, what each requires, which are optional, and in which language a description must be written — VoxCPM2 and Qwen3-TTS Voice Design descriptions go in ENGLISH. The active mode is marked; satisfy its requirements first, because a mode missing something is refused before the engine starts, naming it; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the engine's cursors (id, label, group, range, safe range): read it before shaping a voice. 'complaint_map' is the user's own file of complaints and changes: read it when the user complains instead of guessing. 'quality_notes' is the user's own verdicts on voices, engines and languages: read it before proposing a voice; written only with voice action=note. get_parameters is COMPACT by default; ask detail=full only for the prose (measured effect of every dose, whole forge table). action=describe prints one engine's sheet as readable text, no engine started. action=ctx prints what every response costs in chars and estimated tokens; action=guide reprints the guide. Unknown parameter names and out-of-range values are rejected with the accepted range.",
                 "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2886,15 +2951,17 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional: without it the book is read by one voice. All five engines execute it, each in its own terms: read 'configure action=describe' for the modes and what each requires. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 an 'instruct' (VoxCPM2 descriptions in English), Audio8 and OuteTTS none. set writes the cast once; add writes the marks of ONE chapter; show summarises; validate checks cast ids, archive references, chapters, quotations with their occurrence counts and the direction, all at once, without a GPU. Before pinning a voice you have not heard, offer an audition. WORKFLOW: book action=text, then set, then add chapter by chapter.",
+            "description": "Who speaks, and how. Optional: without it one voice reads the book. All five engines execute it, each in its own terms: 'configure action=describe' lists its modes. Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 'instruct' (VoxCPM2 in English), Audio8 and OuteTTS none. set writes the cast once (a character may name its own engine); sheet fills one character's sheet (name, role, description, notes, color) or the reading reminder; add writes one chapter's marks; show summarises; validate checks ids, archive refs, chapters, quotations and direction at once. Offer an audition before pinning an unheard voice. WORKFLOW: book action=text, set, sheet, add chapter by chapter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["set", "add", "show", "validate"] },
+                    "action": { "type": "string", "enum": ["set", "sheet", "add", "show", "validate"] },
                     "dir": { "type": "string", "description": "Book folder holding cast/ (defaults to the session output_dir)" },
                     "cast": { "type": "array", "description": "set: the characters; each has id, name, optional engine (a TTS engine variant id; without it the book engine applies), and voice_ref (archive id) or voice or reference_audio, plus an optional default direction" },
                     "default_speaker": { "type": "string", "description": "set: the character used where no mark says otherwise" },
                     "path": { "type": "string", "description": "set: a legacy single document to migrate into cast/ + marks/" },
+                    "id": { "type": "string", "description": "sheet: the character id; with role, description, notes, color at the top level" },
+                    "reading": { "type": "object", "description": "sheet: where the reading got to: {chapter, note}" },
                     "chapter": { "type": "string", "description": "add, show: the exact chapter title" },
                     "marks": { "type": "array", "description": "add: the marks of this chapter; each has quote, occurrence (1 = first), speaker and an optional direction" }
                 },
@@ -3329,6 +3396,66 @@ mod tests {
 
     fn as_map(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn a_sheet_is_written_without_rewriting_the_cast() {
+        let dir = std::env::temp_dir().join(format!("abg_cast_sheet_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cast = direction::CastFile {
+            version: direction::CURRENT_VERSION,
+            meta: direction::Meta::default(),
+            default_speaker: Some("marta".into()),
+            cast: vec![direction::CastMember {
+                id: "marta".into(),
+                name: Some("Marta".into()),
+                engine: Some("ZONOS3-Mini".into()),
+                language: None,
+                params: None,
+                color: None,
+                role: None,
+                description: None,
+                notes: None,
+                voice_set_by: None,
+                voice_ref: None,
+                voice: Some("Ginevra_it_F_1".into()),
+                reference_audio: None,
+                direction: None,
+            }],
+        };
+        direction::save_cast(&dir, &cast).unwrap();
+        let pm = PluginManager::new(dir.clone());
+        let out = tool_cast(
+            &pm,
+            &json!({
+                "action": "sheet",
+                "dir": dir.to_string_lossy(),
+                "id": "marta",
+                "role": "Protagonista",
+                "description": "giovane, voce chiara",
+                "notes": "parla piano",
+                "color": "#c0504d",
+                "reading": { "chapter": "Canto III", "note": "letto fino a 3" }
+            }),
+        )
+        .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        let back = direction::load_cast(&dir).unwrap();
+        assert_eq!(back.cast[0].role.as_deref(), Some("Protagonista"));
+        assert_eq!(back.cast[0].color.as_deref(), Some("#c0504d"));
+        assert_eq!(back.cast[0].notes.as_deref(), Some("parla piano"));
+        // A sheet write must not touch the voice of the character.
+        assert_eq!(back.cast[0].voice.as_deref(), Some("Ginevra_it_F_1"));
+        assert_eq!(
+            back.meta
+                .reading
+                .as_ref()
+                .and_then(|r| r.chapter.as_deref()),
+            Some("Canto III")
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

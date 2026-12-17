@@ -509,6 +509,46 @@ fn retry_request_for_block(
     }
 }
 
+/// The cast of one book folder, with its sheet fields, the reading reminder
+/// and the marks coverage per chapter: what the character panel shows.
+#[tauri::command]
+pub fn cast_for_book(book_dir: String) -> Result<serde_json::Value, String> {
+    let dir = resolve_output_path(Path::new(&book_dir));
+    let cast = match crate::direction::load_cast(&dir) {
+        Ok(cast) => cast,
+        Err(_) => {
+            return Ok(serde_json::json!({
+                "exists": false,
+                "book_dir": dir.to_string_lossy().to_string(),
+                "default_speaker": null,
+                "cast": [],
+                "reading": null,
+                "coverage": [],
+            }));
+        }
+    };
+    let marks = crate::direction::all_marks(&dir).unwrap_or_default();
+    let mut titles: Vec<String> = cast.meta.chapters.iter().map(|c| c.title.clone()).collect();
+    for m in &marks {
+        if !titles.contains(&m.chapter) {
+            titles.push(m.chapter.clone());
+        }
+    }
+    let rows = crate::direction::coverage(&titles, &marks);
+    Ok(serde_json::json!({
+        "exists": true,
+        "book_dir": dir.to_string_lossy().to_string(),
+        "cast_file": crate::direction::cast_path(&dir).to_string_lossy().to_string(),
+        "default_speaker": cast.default_speaker,
+        "cast": cast.cast,
+        "reading": cast.meta.reading,
+        "coverage": rows
+            .iter()
+            .map(|r| serde_json::json!({ "chapter": r.chapter, "marks": r.marks }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
 /// Retry synthesis of failed chunks, optionally with edited text.
 ///
 /// The engine and parameters come from the recovery metadata written during
