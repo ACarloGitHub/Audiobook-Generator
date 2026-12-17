@@ -36,15 +36,25 @@ function renderVramBar(devs: GpuDevice[]): string {
     .join(" ");
 }
 
-async function pollVram(): Promise<void> {
+// Last reading kept in memory: every re-render of the sidebar draws the slot
+// from it, so the bar does not vanish between two polls.
+let lastDevs: GpuDevice[] | null = null;
+
+function paintVramSlot(): void {
   const slot = document.getElementById("vram-bar-slot");
   if (!slot) return;
+  slot.innerHTML = lastDevs
+    ? renderVramBar(lastDevs)
+    : `<span class="field-help">VRAM: reading…</span>`;
+}
+
+async function pollVram(): Promise<void> {
   try {
-    const devs = await invoke<GpuDevice[]>("get_gpu_memory");
-    slot.innerHTML = renderVramBar(devs);
+    lastDevs = await invoke<GpuDevice[]>("get_gpu_memory");
   } catch {
-    slot.innerHTML = `<span class="field-help">VRAM: unavailable</span>`;
+    lastDevs = null;
   }
+  paintVramSlot();
 }
 
 // Poll once per app run; the slot is re-created by panel re-renders and
@@ -57,12 +67,13 @@ export function startVramMonitor(): void {
   window.setInterval(() => void pollVram(), 5000);
 }
 
-const vramSlot = `<span id="vram-bar-slot" style="display:inline-flex;align-items:center;gap:6px;"></span>`;
-
-/// Persistent VRAM slot for the app layout (sidebar footer). Rendered once
-/// per layout, always visible regardless of the active panel.
+/// Persistent VRAM slot for the app layout (sidebar footer). Rendered from the
+/// last reading so a panel re-render shows it full immediately.
 export function renderVramSlot(): string {
-  return vramSlot;
+  const inner = lastDevs
+    ? renderVramBar(lastDevs)
+    : `<span class="field-help">VRAM: reading…</span>`;
+  return `<span id="vram-bar-slot" style="display:inline-flex;align-items:center;gap:6px;">${inner}</span>`;
 }
 
 export function renderEngineStrip(status: EngineStatus): string {

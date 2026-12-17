@@ -150,12 +150,48 @@ pub fn html_to_text(html: &str) -> String {
     text.trim().to_string()
 }
 
+/// User-Agent that identifies the app: Wikimedia refuses generic browser agents
+/// with 429 (verified: browser UA -> 429, this one -> 200).
+pub const APP_USER_AGENT: &str =
+    "AudiobookGenerator/0.8 (https://github.com/ACarloGitHub/Audiobook-Generator)";
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// A client that identifies itself, for Wikimedia services.
+pub fn identified_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(APP_USER_AGENT)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub fn is_wikimedia(url: &str) -> bool {
+    let l = url.to_lowercase();
+    l.contains("wikipedia.org") || l.contains("wikimedia.org")
+}
+
+/// GET with one polite retry when the server answers 429 (too many requests).
+async fn get_with_retry(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    for attempt in 0..2 {
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
+        if response.status().as_u16() == 429 && attempt == 0 {
+            std::thread::sleep(Duration::from_millis(1200));
+            continue;
+        }
+        return Ok(response);
+    }
+    Err("request failed".to_string())
 }
 
 /// DuckDuckGo search. Returns a readable list; the query is the only thing sent.
@@ -210,9 +246,8 @@ pub async fn fetch(url: &str) -> Result<String, String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!("only http and https addresses can be read: {url}"));
     }
-    let response = client()
-        .get(parsed)
-        .send()
+    let fetcher = if is_wikimedia(url) { identified_client() } else { client() };
+    let response = get_with_retry(&fetcher, parsed.as_str())
         .await
         .map_err(|e| format!("fetch failed: {e}"))?;
     if !response.status().is_success() {
@@ -372,7 +407,7 @@ pub fn parse_wikipedia_extract(json: &str) -> Option<(String, String)> {
 /// Without `title` it returns the best titles and the opening of the first.
 pub async fn wikipedia(query: &str, language: Option<&str>, title: Option<&str>) -> Result<String, String> {
     let lang = wikipedia_language_code(language);
-    let client = client();
+    let client = identified_client();
     let mut chosen = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let mut found: Vec<(String, String)> = Vec::new();
     if chosen.is_none() {
@@ -380,9 +415,7 @@ pub async fn wikipedia(query: &str, language: Option<&str>, title: Option<&str>)
             "https://{lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=5&format=json",
             encode_query(query)
         );
-        let response = client
-            .get(&url)
-            .send()
+        let response = get_with_retry(&client, &url)
             .await
             .map_err(|e| format!("wikipedia search failed: {e}"))?;
         if !response.status().is_success() {
@@ -402,9 +435,7 @@ pub async fn wikipedia(query: &str, language: Option<&str>, title: Option<&str>)
         "https://{lang}.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1&titles={}&format=json",
         encode_query(&title)
     );
-    let response = client
-        .get(&extract_url)
-        .send()
+    let response = get_with_retry(&client, &extract_url)
         .await
         .map_err(|e| format!("wikipedia read failed: {e}"))?;
     let body = response.text().await.map_err(|e| e.to_string())?;
@@ -473,5 +504,24 @@ mod ranking_tests {
         let (title, text) = parse_wikipedia_extract(extract).unwrap();
         assert_eq!(title, "Frodo Baggins");
         assert_eq!(text, "Frodo è un hobbit.");
+    }
+}
+
+#[cfg(test)]
+mod ua_tests {
+    use super::*;
+
+    #[test]
+    fn the_identified_user_agent_names_the_app() {
+        assert!(APP_USER_AGENT.contains("AudiobookGenerator"));
+        assert!(APP_USER_AGENT.contains("github.com"));
+    }
+
+    #[test]
+    fn wikimedia_urls_are_recognised() {
+        assert!(is_wikimedia("https://it.wikipedia.org/w/api.php"));
+        assert!(is_wikimedia("https://en.wikipedia.org/wiki/Tolkien"));
+        assert!(is_wikimedia("https://upload.wikimedia.org/x.png"));
+        assert!(!is_wikimedia("https://www.goodreads.com/book/show/1"));
     }
 }

@@ -121,6 +121,7 @@ let activeProvider: AIProvider | null = null;
 let guideCache: string | null = null;
 let toolsCache: ToolDefinition[] | null = null;
 let statusMessage = "";
+let stepText = "";
 let lastBookInfo: BookInfo | null = null;
 let archiveTriedFor: string | null = null;
 
@@ -214,7 +215,7 @@ async function newSession(): Promise<void> {
     sessionCreatedAt = Date.now();
     sessionClosed = false;
     lastInputTokens = 0;
-    saveChat();
+    // A session is saved only from the first user message: no empty shells.
     await reloadSessionList();
 }
 
@@ -352,6 +353,9 @@ async function runTool(call: ToolCall): Promise<{ text: string; isError: boolean
         if (call.name === "voice") {
             await refreshVoiceArchive();
         }
+        if (call.name === "configure") {
+            window.dispatchEvent(new CustomEvent("library-changed"));
+        }
         return { text: capToolResult(String(result ?? "")), isError: false };
     } catch (e) {
         return { text: e instanceof Error ? e.message : String(e), isError: true };
@@ -435,6 +439,7 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
     cancelRequested = false;
     activeProvider = provider;
     statusMessage = "";
+    stepText = "waiting for the model…";
     render();
     try {
         const guide = await getGuide();
@@ -464,6 +469,8 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
                 history,
                 prompt,
             });
+            stepText = "waiting for the model…";
+            render();
             const response = await provider.stream(prompt, {
                 systemPrompt,
                 messageHistory: history,
@@ -493,7 +500,9 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
             if (calls.length === 0) {
                 messages.push({
                     role: "assistant",
-                    content: text || raw.trim() || "(empty reply)",
+                    content: text.trim()
+                        ? text
+                        : "(the model stopped without answering — try again)",
                     thinking,
                 });
                 break;
@@ -506,6 +515,7 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
             const results: string[] = [];
             for (const call of calls) {
                 if (cancelRequested) break;
+                stepText = `tool: ${call.name}`;
                 messages.push({ role: "tool", toolName: call.name, content: "…" });
                 render();
                 const toolStarted = Date.now();
@@ -548,6 +558,7 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         busy = false;
         activeProvider = null;
         cancelRequested = false;
+        stepText = "";
         saveChat();
         render();
     }
@@ -678,16 +689,22 @@ function renderCharacterRow(c: CastCharacterView): string {
     const assigned = voice ? `${engine} · ${voice}` : "voice to choose";
     const byUser = c.voice_set_by === "user" ? " (chosen by you)" : "";
     const candidates = (c.candidates ?? []).map((cand) => renderCandidateRow(c, cand)).join("");
+    const sheet = `<details class="char-sheet-box">
+        <summary>Description</summary>
+        ${c.description ? `<p class="char-desc">${escapeHtml(c.description)}</p>` : `<p class="field-help">No description yet: the agent fills it while reading or after a web search.</p>`}
+        ${c.role ? `<p class="field-help">Role: ${escapeHtml(c.role)}</p>` : ""}
+        ${c.notes ? `<p class="field-help">Notes: ${escapeHtml(c.notes)}</p>` : ""}
+      </details>`;
     return `<div class="char-row" data-drop-character="${escapeHtml(c.id)}">
       <div class="char-line">
         <span class="cast-dot" style="background:${escapeHtml(color)}"></span>
         <div class="char-body">
           <div class="char-name">${escapeHtml(name)}${c.role ? ` <span class="char-role">${escapeHtml(c.role)}</span>` : ""}</div>
-          ${c.description ? `<div class="char-desc">${escapeHtml(c.description)}</div>` : ""}
           <div class="char-voice">${escapeHtml(assigned)}${escapeHtml(byUser)}</div>
         </div>
         <button class="btn-secondary char-configure" data-cast-edit="${escapeHtml(c.id)}" title="Set this character's engine, voice and parameters in Configuration">Configure</button>
       </div>
+      ${sheet}
       ${candidates ? `<div class="cand-list">${candidates}</div>` : ""}
     </div>`;
 }
@@ -881,6 +898,7 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
       ${status}
       ${outdatedHtml}
       ${usage}
+      ${busy ? `<div class="chat-working"><span class="chat-spinner"></span>The agent is working…${stepText ? ` <span class="chat-step">${escapeHtml(stepText)}</span>` : ""}</div>` : ""}
       <div class="chat-log" id="chat-log">${messagesHtml()}</div>
       <div class="chat-input-row">
         <textarea class="text-input" id="chat-input" rows="2" placeholder="Write to the assistant… (Enter to send, Shift+Enter for a new line)" ${

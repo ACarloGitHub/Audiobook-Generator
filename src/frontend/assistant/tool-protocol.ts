@@ -34,6 +34,13 @@ const DSML_INVOKE_RE = new RegExp(
     "g",
 );
 const AFTER_TOKEN_RE = new RegExp("^\\s*<\\/?[\\uFF5C|][^<>]*>");
+const DSML_PARAM_RE = new RegExp(
+    "<" + VBAR + "DSML" + VBAR + "\\s*parameter\\s+name=[\\u0022']([^\\u0022'>\\s]+)[\\u0022'][^>]*>([\\s\\S]*?)<\\s*/\\s*" + VBAR + "DSML" + VBAR + "\\s*parameter\\s*>",
+    "g",
+);
+const DSML_CLOSE_INVOKE_RE = new RegExp("<\\s*/\\s*" + VBAR + "DSML" + VBAR + "\\s*invoke\\s*>");
+const TOOL_OPEN_RE = /<tool\b[^>]*>/i;
+const TOOL_CLOSE_RE = new RegExp("<" + "/" + "tool\\b[^>]*>", "gi");
 
 function balancedJsonSpan(text: string, from: number): number {
     if (text[from] !== "{") return -1;
@@ -99,26 +106,55 @@ function findToolCalls(reply: string): FoundCall[] {
         const start = native.index;
         if (out.some((c) => start >= c.start && start < c.end)) continue;
         const name = native[1];
-        const between = reply.slice(native.index + native[0].length);
+        const bodyStart = native.index + native[0].length;
+        const between = reply.slice(bodyStart);
         const braceOffset = between.indexOf("{");
-        if (braceOffset === -1) continue;
-        // Only tokens may sit between the invoke token and its JSON body.
-        if (between.slice(0, braceOffset).replace(/<[^<>]*>/g, "").trim() !== "") continue;
-        const brace = native.index + native[0].length + braceOffset;
-        const jsonEnd = balancedJsonSpan(reply, brace);
-        if (jsonEnd === -1) continue;
-        const raw = reply.slice(brace, jsonEnd);
-        let args: Record<string, unknown>;
-        try {
-            const parsed: unknown = JSON.parse(raw);
-            args =
-                parsed && typeof parsed === "object" && !Array.isArray(parsed)
-                    ? (parsed as Record<string, unknown>)
-                    : { input: parsed };
-        } catch {
-            args = { __parse_error: raw.slice(0, 200) };
+        let args: Record<string, unknown> | null = null;
+        let end = bodyStart;
+        // Form 1: the invoke token followed by a JSON object.
+        if (
+            braceOffset !== -1 &&
+            between.slice(0, braceOffset).replace(/<[^<>]*>/g, "").trim() === ""
+        ) {
+            const brace = bodyStart + braceOffset;
+            const jsonEnd = balancedJsonSpan(reply, brace);
+            if (jsonEnd !== -1) {
+                const raw = reply.slice(brace, jsonEnd);
+                try {
+                    const parsed: unknown = JSON.parse(raw);
+                    args =
+                        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                            ? (parsed as Record<string, unknown>)
+                            : { input: parsed };
+                } catch {
+                    args = { __parse_error: raw.slice(0, 200) };
+                }
+                end = jsonEnd;
+            }
         }
-        let end = jsonEnd;
+        // Form 2: one parameter token per argument (name + value tokens).
+        if (args === null) {
+            const closeMatch = DSML_CLOSE_INVOKE_RE.exec(between);
+            const region = closeMatch ? between.slice(0, closeMatch.index) : between;
+            const fromParams: Record<string, unknown> = {};
+            DSML_PARAM_RE.lastIndex = 0;
+            let pm: RegExpExecArray | null;
+            let lastEnd = -1;
+            while ((pm = DSML_PARAM_RE.exec(region)) !== null) {
+                const rawValue = pm[2].trim();
+                let value: unknown = rawValue;
+                try {
+                    value = JSON.parse(rawValue);
+                } catch {
+                    // it is plain text, e.g. the action name
+                }
+                fromParams[pm[1]] = value;
+                lastEnd = bodyStart + pm.index + pm[0].length;
+            }
+            if (Object.keys(fromParams).length === 0 || lastEnd === -1) continue;
+            args = fromParams;
+            end = lastEnd;
+        }
         let after = AFTER_TOKEN_RE.exec(reply.slice(end));
         while (after) {
             end += after[0].length;
@@ -134,8 +170,8 @@ function findToolCalls(reply: string): FoundCall[] {
 /** Remove tool blocks, stray closing tags and leaked special-token markup. */
 export function cleanReplyText(text: string): string {
     return text
-        .replace(/<\/tool\s*>/gi, "")
-        .replace(/<tool\s+name=[^>]*>/gi, "")
+        .replace(TOOL_CLOSE_RE, "")
+        .replace(new RegExp(TOOL_OPEN_RE.source, "gi"), "")
         .replace(SPECIAL_TOKEN_RE, "")
         .replace(/\n{3,}/g, "\n\n")
         .trim();

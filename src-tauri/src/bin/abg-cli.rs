@@ -622,6 +622,14 @@ async fn tool_configure(pm: &PluginManager, args: &serde_json::Value) -> Result<
                 let dir = args .get("dir") .and_then(|v| v.as_str()) .map(str::trim) .filter(|s| !s.is_empty()) .context("missing 'dir': the folder the user chose for books and audio files")?;
                 config::paths::save_library_override(Some(PathBuf::from(dir)))
                     .map_err(|e| anyhow::anyhow!("cannot set the library folder: {e}"))?;
+                // An output_dir left in the CLI session by an older run points
+                // at a stale place (e.g. the old Documents folder): clear it so
+                // default folders follow the library.
+                let mut s = session_load();
+                if s.output_dir.is_some() {
+                    s.output_dir = None;
+                    session_save(&s)?;
+                }
             }
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "library": config::paths::library_dir().map(|p| p.to_string_lossy().to_string()),
@@ -968,10 +976,73 @@ fn check_preset_voice(voice: &str, installed: &[String]) -> Result<()> {
 /// down, the ear decides, and the judgement is written into the archive by the
 /// agent with `voice action=add` once the user has said which one they liked.
 ///
+/// Append the audition results to a character's candidates and save the cast.
+/// Returns the character they were recorded under (None when not recorded)
+/// and any warning to hand back to the caller.
+fn record_audition_candidates(
+    base: &Path,
+    character_id: &str,
+    engine: &str,
+    rows: &[serde_json::Value],
+) -> (Option<String>, Vec<String>) {
+    let mut notes: Vec<String> = Vec::new();
+    let mut cast = match direction::load_cast(base) {
+        Ok(cast) => cast,
+        Err(_) => {
+            notes.push(format!(
+                "no cast in {}: the candidates were not recorded under a character (write the cast first with cast action=set)",
+                base.display() ));
+            return (None, notes);
+        }
+    };
+    let Some(index) = cast.cast.iter().position(|m| m.id == character_id) else {
+        notes.push(format!(
+            "character '{character_id}' is not in the cast of {}: the candidates were not recorded under a character",
+            base.display() ));
+        return (None, notes);
+    };
+    let stamp = recovery::now_stamp();
+    {
+        let member = &mut cast.cast[index];
+        let list = member.candidates.get_or_insert_with(Vec::new);
+        for (i, row) in rows.iter().enumerate() {
+            let label = row.get("candidate").and_then(|v| v.as_str()).unwrap_or("candidate");
+            list.push(direction::CastCandidate {
+                id: format!("cand-{stamp}-{}", i + 1),
+                engine: Some(engine.to_string()),
+                voice: row.get("voice").and_then(|v| v.as_str()).map(str::to_string),
+                voice_ref: None,
+                reference_audio: row.get("reference_audio").and_then(|v| v.as_str()).map(str::to_string),
+                file: row.get("file").and_then(|v| v.as_str()).map(str::to_string),
+                note: Some(label.to_string()),
+                measures: Some(serde_json::json!({
+                    "seconds": row.get("seconds"),
+                    "chars_per_second": row.get("chars_per_second"),
+                    "level_dbfs": row.get("level_dbfs"),
+                    "median_f0_hz": row.get("median_f0_hz"),
+                })),
+                created_at: Some(stamp.clone()),
+            });
+        }
+    }
+    match direction::save_cast(base, &cast) {
+        Ok(_) => (Some(character_id.to_string()), notes),
+        Err(e) => {
+            notes.push(format!("the candidates could not be saved under '{character_id}': {e:#}"));
+            (None, notes)
+        }
+    }
+}
+
 async fn run_audition(args: &serde_json::Value) -> Result<String> {
     let s = session_load();
     let engine = args .get("engine") .and_then(|v| v.as_str()) .map(String::from) .or(s.engine.clone()) .context("missing 'engine' (none configured in the session)")?;
-    let language = args .get("language") .and_then(|v| v.as_str()) .map(String::from) .or(s.language.clone());
+    // The language must be declared by the caller: the app does not fill it in.
+    let language = args .get("language") .and_then(|v| v.as_str()) .map(str::trim) .filter(|l| !l.is_empty()) .map(String::from) .context("missing 'language': say the language of the audition (e.g. \"Italian\") — always declare it")?;
+    if engine.contains("VoiceDesign") {
+        bail!(
+            "Voice Design builds the voice from a description and cannot be auditioned: an audition needs existing voices (a preset, an archive id or a clip). Use a Custom Voice variant with params.instruct, or synthesize a sample and register it in the archive" );
+    }
 
     let text = match (
         args.get("text").and_then(|v| v.as_str()),
@@ -1061,7 +1132,7 @@ async fn run_audition(args: &serde_json::Value) -> Result<String> {
             text: text.clone(),
             output_path: file.to_string_lossy().to_string(),
             reference_audio: reference,
-            language: language.clone(),
+            language: Some(language.clone()),
             voice: candidate.voice.clone(),
             extra: candidate_extra,
         };
@@ -1100,42 +1171,9 @@ async fn run_audition(args: &serde_json::Value) -> Result<String> {
     // shows it under that character until the user chooses or removes it.
     let mut recorded_under: Option<String> = None;
     if let Some(character_id) = args .get("character") .and_then(|v| v.as_str()) .map(str::trim) .filter(|c| !c.is_empty()) {
-        match direction::load_cast(&base) {
-            Ok(mut cast) => {
-                if let Some(member) = cast.cast.iter_mut().find(|m| m.id == character_id) {
-                    let stamp = recovery::now_stamp();
-                    let list = member.candidates.get_or_insert_with(Vec::new);
-                    for (index, row) in rows.iter().enumerate() {
-                        let label = row .get("candidate") .and_then(|v| v.as_str()) .unwrap_or("candidate");
-                        list.push(direction::CastCandidate {
-                            id: format!("cand-{stamp}-{}", index + 1),
-                            engine: Some(engine.clone()),
-                            voice: row .get("voice") .and_then(|v| v.as_str()) .map(str::to_string),
-                            voice_ref: None,
-                            reference_audio: row .get("reference_audio") .and_then(|v| v.as_str()) .map(str::to_string),
-                            file: row .get("file") .and_then(|v| v.as_str()) .map(str::to_string),
-                            note: Some(label.to_string()),
-                            measures: Some(serde_json::json!({
-                                "seconds": row.get("seconds"),
-                                "chars_per_second": row.get("chars_per_second"),
-                                "level_dbfs": row.get("level_dbfs"),
-                                "median_f0_hz": row.get("median_f0_hz"),
-                            })),
-                            created_at: Some(stamp.clone()),
-                        });
-                    }
-                    let _ = direction::save_cast(&base, &cast);
-                    recorded_under = Some(character_id.to_string());
-                } else {
-                    warnings.push(format!(
-                        "character '{character_id}' is not in the cast of {}: the candidates were not recorded under a character",
-                        base.display() ));
-                }
-            }
-            Err(_) => warnings.push(format!(
-                "no cast in {}: the candidates were not recorded under a character (write the cast first with cast action=set)",
-                base.display() )),
-        }
+        let (recorded, notes) = record_audition_candidates(&base, character_id, &engine, &rows);
+        recorded_under = recorded;
+        warnings.extend(notes);
     }
 
     Ok(serde_json::to_string_pretty(&serde_json::json!({
@@ -1276,8 +1314,31 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
             let dir = dir.context(
                 "no 'dir' given and no output_dir in the session: say where the book folder is", )?;
             let mut cast = if let Some(value) = args.get("cast") {
-                let members: Vec<direction::CastMember> =
+                let mut members: Vec<direction::CastMember> =
                     serde_json::from_value(value.clone()).context("'cast' must be an array of characters")?;
+                // A repeated `set` must not wipe what is already known about a
+                // character: fields omitted in the call keep the existing ones.
+                if let Ok(existing) = direction::load_cast(&dir) {
+                    for member in members.iter_mut() {
+                        let Some(old) = existing.cast.iter().find(|m| m.id == member.id) else {
+                            continue;
+                        };
+                        if member.name.is_none() { member.name = old.name.clone(); }
+                        if member.engine.is_none() { member.engine = old.engine.clone(); }
+                        if member.language.is_none() { member.language = old.language.clone(); }
+                        if member.params.is_none() { member.params = old.params.clone(); }
+                        if member.role.is_none() { member.role = old.role.clone(); }
+                        if member.description.is_none() { member.description = old.description.clone(); }
+                        if member.notes.is_none() { member.notes = old.notes.clone(); }
+                        if member.color.is_none() { member.color = old.color.clone(); }
+                        if member.voice_set_by.is_none() { member.voice_set_by = old.voice_set_by.clone(); }
+                        if member.voice_ref.is_none() { member.voice_ref = old.voice_ref.clone(); }
+                        if member.voice.is_none() { member.voice = old.voice.clone(); }
+                        if member.reference_audio.is_none() { member.reference_audio = old.reference_audio.clone(); }
+                        if member.direction.is_none() { member.direction = old.direction.clone(); }
+                        if member.candidates.is_none() { member.candidates = old.candidates.clone(); }
+                    }
+                }
                 direction::CastFile {
                     version: direction::CURRENT_VERSION,
                     meta: direction::Meta::default(),
@@ -1349,6 +1410,16 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
             let mut warnings = ref_warnings;
             warnings.extend(report.warnings);
             warnings.extend(draft_warnings);
+            let empty_sheets: Vec<String> = cast
+                .cast
+                .iter()
+                .filter(|m| {
+                    m.role.as_deref().map(str::trim).unwrap_or("").is_empty()
+                        && m.description.as_deref().map(str::trim).unwrap_or("").is_empty()
+                        && m.notes.as_deref().map(str::trim).unwrap_or("").is_empty()
+                })
+                .map(|m| m.id.clone())
+                .collect();
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true,
                 "saved": true,
@@ -1356,7 +1427,8 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
                 "errors": [],
                 "warnings": warnings,
                 "cast": cast.cast.len(),
-                "hint": "the cast is saved. Fill the sheets with cast action=sheet, then add marks with action=add; validate reports the characters that still have no voice",
+                "empty_sheets": empty_sheets,
+                "hint": "the cast is saved. Fill the empty sheets with cast action=sheet (role, description, notes, colour), then add marks with action=add; validate reports the characters that still have no voice",
             }))?)
         }
         // One chapter at a time: never rewrites the other chapters.
@@ -3091,12 +3163,12 @@ fn mcp_tools() -> serde_json::Value {
     serde_json::json!([
         {
             "name": "get_status",
-            "description": "Get Audiobook Generator status: storage folder, GPU devices, installed TTS engines and models.",
+            "description": "Get status: folders, GPU devices, installed TTS engines and models.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "configure",
-            "description": "Configure the synthesis session (persists across calls). Actions: list_engines, list_voices, get_parameters, set, describe, ctx, guide, library, set_library (dir = library folder chosen by the user). WORK IN THIS ORDER: (1) list_engines and choose the VARIANT — get_parameters 'variants' lists installed ones, weight; never take the first; (2) set with the engine id; (3) read 'modes': the voice modes, what each requires, which are optional, and the language of a description (VoxCPM2 and Qwen3-TTS Voice Design go in ENGLISH). The active mode is marked; satisfy its requirements first, because a mode missing something is refused before the engine starts, naming it; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the engine's cursors (id, label, group, range, safe range): read it before shaping a voice. 'complaint_map': the user's file of complaints and changes; read it when the user complains. 'quality_notes': the user's verdicts on voices, engines, languages; read it before proposing; written with voice action=note. get_parameters is COMPACT; detail=full adds the prose (measured effect of every dose, forge table). action=describe prints one engine's sheet as text, no engine started; action=ctx prints the cost of every response; action=guide reprints the guide. Unknown parameter names and out-of-range values are rejected with the accepted range.",
+            "description": "Configure the synthesis session (persists). Actions: list_engines, list_voices, get_parameters, set, describe, ctx, guide, library, set_library (dir = library folder). WORK IN THIS ORDER: (1) list_engines and choose the VARIANT — get_parameters 'variants' lists installed ones, weight; never take the first; (2) set with the engine id; (3) read 'modes': the voice modes, what each requires, which are optional, and the language of a description (VoxCPM2 and Qwen3-TTS Voice Design go in ENGLISH). The active mode is marked; satisfy its requirements first, because a mode missing something is refused before the engine starts, naming it; (4) set only the generation parameters you need, as an object of name -> value, and send voice-design doses in params.steer as a JSON object of cursor id -> number. A 'voice_design' block lists the engine's cursors (id, label, group, range, safe range): read it before shaping a voice. 'complaint_map': the user's file of complaints and changes; read it when the user complains. 'quality_notes': the user's verdicts on voices, engines, languages; read it before proposing; written with voice action=note. get_parameters is COMPACT; detail=full adds the prose (measured effect of every dose, forge table). action=describe prints one engine's sheet as text, no engine started; action=ctx prints the cost of every response; action=guide reprints the guide. Unknown parameter names and out-of-range values are rejected with the accepted range.",
                 "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3117,7 +3189,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "cast",
-            "description": "Who speaks, and how. Optional (else one voice). All five engines execute it, each in its own terms ('configure action=describe' lists modes). Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 'instruct' (VoxCPM2 English), Audio8 and OuteTTS none. set writes the cast once (a character may name its own engine); sheet fills one character's sheet (name, role, description, notes, color) or the reading reminder; candidates removes one voice proposal (remove) or clears them (clear); add writes one chapter's marks; show summarises; validate checks ids, archive refs, chapters, quotations, direction at once. WORKFLOW: book action=text, set, sheet, add.",
+            "description": "Who speaks, and how. Optional (else one voice). All five engines execute it, each in its own terms ('configure action=describe' lists modes). Direction: ZONOS3-Mini 'controls'/'accents', Qwen3-TTS and VoxCPM2 'instruct' (VoxCPM2 English), Audio8/OuteTTS none. set writes the cast once (merges by id; a character may name its own engine; lists empty_sheets); sheet fills a character's sheet (name, role, description, notes, color) or the reading reminder; candidates removes one voice proposal (remove) or clears them (clear); add writes one chapter's marks; show summarises; validate checks ids, archive refs, chapters, quotations, direction. WORKFLOW: book action=text, set, sheet, add.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3138,7 +3210,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "voice",
-            "description": "The voice archive, the audition round, the quality register and building a reference voice. A cloned voice needs the TEXT of its recording: with it the clone imitates the delivery, without it only the timbre. BUILDING A REFERENCE VOICE IS YOUR JOB: have a voice that needs no reference read 20-40 words you wrote, take that audio as the clip and the exact text as its transcript, register both with add — the pair works for every cloning engine. Offer this BEFORE asking the user for a recording; one they supply still wins. Actions: add (name, engine, voice or reference_audio, description, tags — the description is where the user's judgement goes), list, show, remove, audition, note. NOTE writes one row to the user's quality register (quality_notes.json, app data): engine, voice or voice_ref, language, optional params, the user's words, optional rating 1-5. AUDITION: the same passage (100-600 chars) spoken by 2-4 candidates in one engine start, with duration, rate, level, median pitch and the file to play. The measures narrow the choice, the ear decides; neither audition nor note writes anything on its own. With 'character' the candidates are recorded under that character.",
+            "description": "The voice archive, the audition round, the quality register and building a reference voice. A cloned voice needs the TEXT of its recording: with it the clone imitates the delivery, without it only the timbre. BUILDING A REFERENCE VOICE IS YOUR JOB: have a voice that needs no reference read 20-40 words you wrote, take that audio as the clip and the exact text as its transcript, register both with add — the pair works for every cloning engine. Offer this BEFORE asking the user for a recording; one they supply still wins. Actions: add (name, engine, voice or reference_audio, description, tags — the description is where the user's judgement goes), list, show, remove, audition, note. NOTE writes one row to the user's quality register (quality_notes.json, app data): engine, voice or voice_ref, language, optional params, the user's words, optional rating 1-5. Audition: language required, existing voices only (no Voice Design). AUDITION: the same passage (100-600 chars) spoken by 2-4 candidates in one engine start, with duration, rate, level, median pitch and the file to play. The measures narrow the choice, the ear decides; neither audition nor note writes anything on its own. With 'character' the candidates are recorded under that character.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3147,7 +3219,7 @@ fn mcp_tools() -> serde_json::Value {
                     "name": { "type": "string", "description": "add: display name" },
                     "description": { "type": "string", "description": "add: what the voice suits, in words (the casting verdict goes here)" },
                     "engine": { "type": "string", "description": "add, audition: engine id (audition falls back to the configured session)" },
-                    "language": { "type": "string", "description": "add, audition: language of the voice or of the passage" },
+                    "language": { "type": "string", "description": "add, audition: language of the voice or of the passage (audition: required — always declare it)" },
                     "voice": { "type": "string", "description": "add: preset voice id of that engine; note: the preset voice the verdict is about" },
                     "voice_ref": { "type": "string", "description": "note: archive id the verdict is about (instead of 'voice')" },
                     "verdict": { "type": "string", "description": "note: what the user said about it, in their own words" },
@@ -3187,7 +3259,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "book",
-            "description": "Load a document (epub, txt, md, docx, json) and read it. Actions: load, chapters, text, find. 'text' returns the chapter the app will actually synthesize, in pages of 'limit' characters: follow 'next_offset' to continue, and check 'chunks' to see how the app will split it. 'find' counts a quotation's exact occurrences (literal match) before anchoring to it.",
+            "description": "Load a document (epub, txt, md, docx, json) and read it. Actions: load, chapters, text, find. 'text' returns the chapter that will be synthesized, in pages of 'limit' chars: follow 'next_offset', and check 'chunks' for the split. 'find' counts a quotation's exact occurrences (literal match) before anchoring to it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3221,7 +3293,7 @@ fn mcp_tools() -> serde_json::Value {
         },
         {
             "name": "recover",
-            "description": "Repair interrupted generations. Actions: list (root_dir): books with failed chunks; retry (book_dir, optional chapter): resynthesize failed chunks, returns a job_id; status (job_id); merge (book_dir, chapter): rebuild the chapter MP3.",
+            "description": "Repair interrupted generations. list (root_dir): books with failed chunks; retry (book_dir, chapter?): resynthesize failed chunks, returns job_id; status (job_id); merge (book_dir, chapter): rebuild the MP3.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3686,6 +3758,56 @@ mod tests {
         assert_eq!(bad["ok"], json!(false), "{bad}");
         assert_eq!(bad["saved"], json!(false), "{bad}");
         assert!(bad["note"].as_str().unwrap_or("").contains("NOTHING was written"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn audition_candidates_are_recorded_under_the_character() {
+        let dir = std::env::temp_dir().join(format!("abg_cand_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cast = direction::CastFile {
+            version: direction::CURRENT_VERSION,
+            meta: direction::Meta::default(),
+            default_speaker: Some("narratore".into()),
+            cast: vec![direction::CastMember {
+                id: "narratore".into(),
+                name: Some("Narratore".into()),
+                engine: None,
+                language: None,
+                params: None,
+                color: None,
+                role: None,
+                description: None,
+                notes: None,
+                voice_set_by: None,
+                candidates: None,
+                voice_ref: None,
+                voice: None,
+                reference_audio: None,
+                direction: None,
+            }],
+        };
+        direction::save_cast(&dir, &cast).unwrap();
+        let rows = vec![json!({
+            "candidate": "Aiden",
+            "voice": "Aiden",
+            "file": "/tmp/a.wav",
+            "seconds": 26.8,
+            "chars_per_second": 13.5
+        })];
+        let (recorded, notes) =
+            record_audition_candidates(&dir, "narratore", "Qwen3-TTS-12Hz-1.7B-CustomVoice", &rows);
+        assert_eq!(recorded.as_deref(), Some("narratore"), "{notes:?}");
+        let back = direction::load_cast(&dir).unwrap();
+        let cands = back.cast[0].candidates.as_ref().expect("candidates saved in the cast");
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].voice.as_deref(), Some("Aiden"));
+        assert_eq!(cands[0].file.as_deref(), Some("/tmp/a.wav"));
+
+        let (recorded, notes) = record_audition_candidates(&dir, "nessuno", "X", &rows);
+        assert!(recorded.is_none());
+        assert!(notes[0].contains("nessuno"), "{notes:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

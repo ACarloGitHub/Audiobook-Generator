@@ -142,4 +142,33 @@ describe("assistant tool protocol", () => {
         expect(calls).toEqual([]);
         expect(text).toBe("Fatto.");
     });
+
+    it("reads the parameter-token form of an invoke as a call", () => {
+        const openParam = (name: string, attrs = ""): string =>
+            "<" + V + "DSML" + V + " parameter name=\"" + name + "\"" + attrs + ">";
+        const reply =
+            "Devo vedere le voci.\n" +
+            tok('invoke name="configure"') +
+            "\n" +
+            openParam("action", ' string="true"') +
+            "list_voices" +
+            tok("/parameter") +
+            "\n" +
+            openParam("engine", ' string="true"') +
+            "ZONOS3-Mini" +
+            tok("/parameter") +
+            "\n" +
+            tok("/invoke") +
+            "\n" +
+            tok("/calls");
+        const { calls, text } = parseToolCalls(reply);
+        expect(calls).toEqual([{ name: "configure", args: { action: "list_voices", engine: "ZONOS3-Mini" } }]);
+        expect(text).toBe("Devo vedere le voci.");
+    });
+
+    it("removes bogus tag closers such as tool parameter and tool invocation", () => {
+        const close = "<" + "/";
+        const dirty = `Fatto.\n${close}tool parameter>\n${close}tool invocation>`;
+        expect(cleanReplyText(dirty)).toBe("Fatto.");
+    });
 });

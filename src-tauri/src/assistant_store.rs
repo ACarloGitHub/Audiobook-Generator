@@ -70,6 +70,15 @@ pub fn list_sessions(key: &str) -> Vec<serde_json::Value> {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_else(|| serde_json::json!({}));
+        // Never list an empty shell: a conversation exists from the first message.
+        let count = parsed
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
         out.push(serde_json::json!({
             "id": id,
             "title": parsed.get("title").and_then(|v| v.as_str()).unwrap_or("New chat"),

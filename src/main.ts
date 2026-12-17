@@ -499,7 +499,9 @@ async function main(): Promise<void> {
     void openBookFromAssistant(detail.path);
   });
   window.addEventListener("library-changed", () => {
-    void refreshLibraryDir().then(() => render());
+    void refreshLibraryDir()
+      .then(() => refreshBookCast())
+      .then(() => render());
   });
   window.addEventListener("history:refresh-requested", () => void refreshHistory());
   window.addEventListener("history:open-job", (e) => {
