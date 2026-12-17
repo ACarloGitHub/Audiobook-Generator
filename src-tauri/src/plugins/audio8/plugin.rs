@@ -496,6 +496,14 @@ pub fn synthesize_book(
                 extra: chunk_extra,
             };
 
+            pieces.pieces.push(crate::direction::Piece {
+                index: j,
+                speaker: speaker_id.clone().unwrap_or_default(),
+                engine: None,
+                direction: None,
+                chars: chunk_text.chars().count(),
+                file: wav_path .file_name() .map(|n| n.to_string_lossy().to_string()),
+            });
             match plugin.synthesize_chunk(&request) {
                 Ok(()) => {
                     let suspicion = crate::audio_check::wav_duration_seconds(&wav_path) .and_then(|secs| rate_guard.observe(chunk_text.chars().count(), secs));
@@ -510,15 +518,7 @@ pub fn synthesize_book(
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
-                        recovery_state.mark_done(&chapter.title, j);
-                        pieces.pieces.push(crate::direction::Piece {
-                            index: j,
-                            speaker: speaker_id.clone().unwrap_or_default(),
-                            direction: None,
-                            chars: chunk_text.chars().count(),
-                            file: wav_path .file_name() .map(|n| n.to_string_lossy().to_string()),
-                        });
-                        wavs.push(wav_path);
+                        recovery_state.mark_done(&chapter.title, j);                        wavs.push(wav_path);
                         done_count += 1;
                     }
                 }

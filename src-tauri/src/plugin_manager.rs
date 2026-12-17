@@ -1167,3 +1167,33 @@ pub fn append_quality_note_at(
 pub fn append_quality_note(entry: serde_json::Value) -> Result<serde_json::Value, String> {
     append_quality_note_at(&quality_notes_path(), entry)
 }
+
+/// A fresh plugin instance for an engine variant, without touching the shared
+/// registry: a run that mixes engines needs one live instance per engine.
+pub fn plugin_for_engine(
+    engine_id: &str,
+) -> Option<std::sync::Arc<dyn crate::base_plugin::BaseTTSPlugin>> {
+    use crate::config::paths::{models_dir, storage_dir};
+    use std::sync::Arc;
+    if engine_id.starts_with("Qwen3-TTS") {
+        let p = crate::plugins::qwen3tts::QwenPlugin::new(QwenPaths::from_app_data(&storage_dir()), engine_id);
+        return p.is_installed().then(|| Arc::new(p) as Arc<dyn crate::base_plugin::BaseTTSPlugin>);
+    }
+    if engine_id.starts_with("VoxCPM2") {
+        let p = crate::plugins::voxcpm2::VoxCpm2Plugin::new(VoxCpm2Paths::from_app_data(&storage_dir()), engine_id);
+        return p.is_installed().then(|| Arc::new(p) as Arc<dyn crate::base_plugin::BaseTTSPlugin>);
+    }
+    if engine_id.starts_with("Audio8") {
+        let p = crate::plugins::audio8::Audio8Plugin::new(Audio8Paths::from_app_data(&storage_dir()), engine_id);
+        return p.is_installed().then(|| Arc::new(p) as Arc<dyn crate::base_plugin::BaseTTSPlugin>);
+    }
+    if engine_id.starts_with("ZONOS3") {
+        let p = crate::plugins::zonos3::ZonosPlugin::new(ZonosPaths::from_app_data(&storage_dir()), engine_id);
+        return p.is_installed().then(|| Arc::new(p) as Arc<dyn crate::base_plugin::BaseTTSPlugin>);
+    }
+    if engine_id.starts_with("OuteTTS") {
+        let p = crate::plugins::outetts::OuteTTSPlugin::new(models_dir().join("outetts"), engine_id);
+        return p.is_installed().then(|| Arc::new(p) as Arc<dyn crate::base_plugin::BaseTTSPlugin>);
+    }
+    None
+}

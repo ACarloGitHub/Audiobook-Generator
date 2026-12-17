@@ -73,6 +73,13 @@ pub struct CastMember {
     /// Empty means the book's `meta.engine_id`, then the session engine.
     #[serde(default)]
     pub engine: Option<String>,
+    /// Language passed to the engine for this character (empty = book language).
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Engine parameters for this character, same key/value form as the session's
+    /// `extra`. Empty = the session's parameters when the engine matches.
+    #[serde(default)]
+    pub params: Option<std::collections::HashMap<String, String>>,
     /// Id of an entry in the reusable voice archive. Resolved to `voice` or
     /// `reference_audio` before validation, so the archive stays the single
     /// place a voice is described and reused.
@@ -132,6 +139,8 @@ pub struct ValidationContext {
     /// Preset voices installed for each engine variant: engine id → voices.
     /// An engine without presets has no entry.
     pub voices_by_engine: std::collections::HashMap<String, Vec<String>>,
+    /// Engine variants the app knows. Empty = the check is skipped.
+    pub known_engines: Vec<String>,
     /// Extracted chapters: (title, text). None when no book is loaded.
     pub chapters: Option<Vec<(String, String)>>,
     /// Chunker generation of the running code, to compare with the file.
@@ -198,6 +207,13 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
             seen.push(id);
         }
         let engine = member_engine(member, &default_engine);
+        if let Some(named) = engine.as_deref() {
+            if !ctx.known_engines.is_empty() && !ctx.known_engines.iter().any(|k| k == named) {
+                errors.push(format!(
+                    "cast '{id}' names engine '{named}', which is not a known engine variant: {}",
+                    ctx.known_engines.join(", ") ));
+            }
+        }
         let member_voices: &[String] = engine
             .as_deref()
             .and_then(|e| ctx.voices_by_engine.get(e))
@@ -402,6 +418,25 @@ pub fn validate(doc: &DirectionDocument, ctx: &ValidationContext) -> Report {
     Report { errors, warnings }
 }
 
+/// True when the cast of this book asks for an engine other than `book_engine`:
+/// the generation then routes every block to its speaker's engine.
+pub fn cast_uses_other_engine(book_dir: &Path, book_engine: &str) -> bool {
+    let Ok(cast) = load_cast(book_dir) else {
+        return false;
+    };
+    let default_engine = cast.meta.engine_id.clone();
+    cast.cast.iter().any(|member| {
+        let engine = member
+            .engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .or_else(|| default_engine.clone());
+        engine.as_deref().map(|e| e != book_engine).unwrap_or(false)
+    })
+}
+
 fn has_engine(member: &CastMember) -> bool {
     member.engine.as_deref().map(str::trim).map(|e| !e.is_empty()).unwrap_or(false)
 }
@@ -418,36 +453,36 @@ fn member_engine(member: &CastMember, default_engine: &Option<String>) -> Option
         .or_else(|| default_engine.clone())
 }
 
-fn is_zonos(engine: &str) -> bool {
+pub(crate) fn is_zonos(engine: &str) -> bool {
     engine.starts_with("ZONOS3")
 }
 
-fn is_qwen(engine: &str) -> bool {
+pub(crate) fn is_qwen(engine: &str) -> bool {
     engine.starts_with("Qwen3-TTS")
 }
 
-fn is_voice_design(engine: &str) -> bool {
+pub(crate) fn is_voice_design(engine: &str) -> bool {
     engine.contains("VoiceDesign")
 }
 
-fn is_custom_voice(engine: &str) -> bool {
+pub(crate) fn is_custom_voice(engine: &str) -> bool {
     engine.contains("CustomVoice")
 }
 
 /// Qwen's voice-cloning variant: it speaks a clip and knows no presets.
-fn is_voice_clone(engine: &str) -> bool {
+pub(crate) fn is_voice_clone(engine: &str) -> bool {
     is_qwen(engine) && !is_custom_voice(engine) && !is_voice_design(engine)
 }
 
-fn is_audio8(engine: &str) -> bool {
+pub(crate) fn is_audio8(engine: &str) -> bool {
     engine.starts_with("Audio8")
 }
 
-fn is_voxcpm2(engine: &str) -> bool {
+pub(crate) fn is_voxcpm2(engine: &str) -> bool {
     engine.starts_with("VoxCPM2")
 }
 
-fn is_outetts(engine: &str) -> bool {
+pub(crate) fn is_outetts(engine: &str) -> bool {
     engine.starts_with("OuteTTS")
 }
 
@@ -788,6 +823,10 @@ pub struct Speaker {
     /// Engine variant this character speaks with, when the cast names one (or
     /// the book declares a default). None = the session engine.
     pub engine: Option<String>,
+    /// Language the character's engine should receive (None = session language).
+    pub language: Option<String>,
+    /// The character's own engine parameters (None = session parameters).
+    pub params: Option<std::collections::HashMap<String, String>>,
     pub voice: Option<String>,
     pub reference_audio: Option<String>,
     /// Transcript of `reference_audio`, when the archive knows it. Cloning
@@ -989,6 +1028,13 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
                     .filter(|e| !e.is_empty())
                     .map(str::to_string)
                     .or_else(|| cast.meta.engine_id.clone()),
+                language: member
+                    .language
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string),
+                params: member.params.clone(),
                 voice: member.voice.clone(),
                 reference_audio: member.reference_audio.clone(),
                 transcript: transcripts.get(&member.id).cloned(),
@@ -1012,6 +1058,9 @@ pub fn load_plan(book_dir: &Path, archive_dir: &Path) -> Result<Option<Plan>> {
 pub struct Piece {
     pub index: usize,
     pub speaker: String,
+    /// Engine variant that spoke this block (empty = the book engine).
+    #[serde(default)]
+    pub engine: Option<String>,
     #[serde(default)]
     pub direction: Option<Direction>,
     pub chars: usize,
@@ -1057,6 +1106,12 @@ pub fn piece_for(book_dir: &Path, chapter: &str, index: usize) -> Option<Piece> 
 /// was produced before the cast existed: the caller then keeps the single voice
 /// from the recovery metadata.
 pub struct PieceVoice {
+    /// Engine variant that spoke this block: the piece's own, else the speaker's.
+    pub engine: Option<String>,
+    /// The character's own engine parameters, when it carries any.
+    pub params: Option<std::collections::HashMap<String, String>>,
+    /// The character's own language, when it carries one.
+    pub language: Option<String>,
     pub voice: Option<String>,
     pub reference_audio: Option<String>,
     /// Transcript of `reference_audio`, so a retry feeds the clone exactly what
@@ -1166,6 +1221,9 @@ pub fn piece_voice(
             }
         });
     Some(PieceVoice {
+        engine: piece.engine.clone().or_else(|| speaker.engine.clone()),
+        params: speaker.params.clone(),
+        language: speaker.language.clone(),
         voice: speaker.voice.clone(),
         reference_audio: speaker.reference_audio.clone(),
         transcript: speaker.transcript.clone(),
@@ -1206,6 +1264,7 @@ mod tests {
         ValidationContext {
             engine_id: Some(engine.to_string()),
             voices_by_engine,
+            known_engines: Vec::new(),
             chapters,
             chunker_version: 2,
             archive_transcripts: std::collections::HashMap::new(),
@@ -1251,6 +1310,8 @@ mod tests {
             id: "dante".into(),
             name: None,
             engine: None,
+            language: None,
+            params: None,
             voice_ref: None,
             voice: Some("Ginevra_it_F_1".into()),
             reference_audio: None,
@@ -1583,6 +1644,8 @@ mod tests {
                 id: "narratore".into(),
                 name: Some("Narratore".into()),
                 engine: None,
+                language: None,
+                params: None,
                 voice_ref: Some("anziano-solenne".into()),
                 voice: None,
                 reference_audio: None,
@@ -1805,6 +1868,8 @@ mod tests {
                         id: "narratore".into(),
                         name: None,
                         engine: None,
+                        language: None,
+                        params: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -1814,6 +1879,8 @@ mod tests {
                         id: "dante".into(),
                         name: None,
                         engine: None,
+                        language: None,
+                        params: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -1867,6 +1934,8 @@ mod tests {
                     id: "nonno".into(),
                     name: None,
                     engine: None,
+                    language: None,
+                    params: None,
                     voice_ref: Some("nonno-solenne".into()),
                     voice: None,
                     reference_audio: None,
@@ -1904,6 +1973,8 @@ mod tests {
             id: id.into(),
             name: None,
             engine: None,
+            language: None,
+            params: None,
             voice_ref: None,
             voice: Some("serena".into()),
             reference_audio: None,
@@ -1940,6 +2011,7 @@ mod tests {
                 pieces: vec![Piece {
                     index: 0,
                     speaker: "dante".into(),
+                    engine: None,
                     direction: None,
                     chars: 10,
                     file: None,
@@ -1978,6 +2050,9 @@ mod tests {
         let clip = dir.join("voce.wav");
         std::fs::write(&clip, b"RIFFfake").unwrap();
         let voice = PieceVoice {
+            engine: None,
+            params: None,
+            language: None,
             voice: None,
             reference_audio: Some(clip.to_string_lossy().to_string()),
             transcript: None,
@@ -2021,6 +2096,7 @@ mod tests {
                 pieces: vec![Piece {
                     index: 0,
                     speaker: "narratore".into(),
+                    engine: None,
                     direction: None,
                     chars: 10,
                     file: None,
@@ -2082,6 +2158,7 @@ mod tests {
                 Piece {
                     index: 0,
                     speaker: "narratore".into(),
+                    engine: None,
                     direction: None,
                     chars: 120,
                     file: Some("chunk_0001.wav".into()),
@@ -2089,6 +2166,7 @@ mod tests {
                 Piece {
                     index: 1,
                     speaker: "dante".into(),
+                    engine: None,
                     direction: None,
                     chars: 80,
                     file: Some("chunk_0002.wav".into()),
@@ -2117,6 +2195,8 @@ mod tests {
                         id: "narratore".into(),
                         name: None,
                         engine: None,
+                        language: None,
+                        params: None,
                         voice_ref: None,
                         voice: Some("Ginevra_it_F_1".into()),
                         reference_audio: None,
@@ -2126,6 +2206,8 @@ mod tests {
                         id: "dante".into(),
                         name: None,
                         engine: None,
+                        language: None,
+                        params: None,
                         voice_ref: None,
                         voice: Some("Lorenzo_it_M_1".into()),
                         reference_audio: None,
@@ -2142,6 +2224,7 @@ mod tests {
                     Piece {
                         index: 3,
                         speaker: "narratore".into(),
+                        engine: None,
                         direction: None,
                         chars: 10,
                         file: None,
@@ -2149,6 +2232,7 @@ mod tests {
                     Piece {
                         index: 4,
                         speaker: "dante".into(),
+                        engine: None,
                         direction: Some(Direction {
                             controls: Some({
                                 let mut m = serde_json::Map::new();
@@ -2175,6 +2259,67 @@ mod tests {
             "the direction travels with the block, so the retry keeps the tone" );
 
         assert!(piece_voice(&dir, &archive, "Canto I", 9).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&archive).ok();
+    }
+
+    #[test]
+    fn a_retry_reads_the_engine_the_block_was_spoken_with() {
+        let dir = temp_book("piece-engine");
+        let archive = temp_book("piece-engine-archive");
+        save_cast(
+            &dir,
+            &CastFile {
+                version: 1,
+                meta: Meta {
+                    engine_id: Some("ZONOS3-Mini".into()),
+                    ..Meta::default()
+                },
+                default_speaker: Some("narratore".into()),
+                cast: vec![CastMember {
+                    id: "narratore".into(),
+                    name: None,
+                    engine: None,
+                    language: Some("Italian".into()),
+                    params: Some({
+                        let mut m = std::collections::HashMap::new();
+                        m.insert("temperature".to_string(), "0.4".to_string());
+                        m
+                    }),
+                    voice_ref: None,
+                    voice: Some("Ginevra_it_F_1".into()),
+                    reference_audio: None,
+                    direction: None,
+                }],
+            }, ) .unwrap();
+        save_pieces(
+            &dir,
+            &PieceList {
+                version: 1,
+                chapter: "Canto I".into(),
+                pieces: vec![Piece {
+                    index: 0,
+                    speaker: "narratore".into(),
+                    engine: Some("Qwen3-TTS-12Hz-0.6B-CustomVoice".into()),
+                    direction: None,
+                    chars: 10,
+                    file: None,
+                }],
+            }, ) .unwrap();
+        let pv = piece_voice(&dir, &archive, "Canto I", 0).expect("the piece");
+        assert_eq!(
+            pv.engine.as_deref(),
+            Some("Qwen3-TTS-12Hz-0.6B-CustomVoice"),
+            "a retry must go back to the engine the block was spoken with"
+        );
+        assert_eq!(pv.language.as_deref(), Some("Italian"));
+        assert_eq!(
+            pv.params
+                .as_ref()
+                .and_then(|p| p.get("temperature"))
+                .map(String::as_str),
+            Some("0.4")
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&archive).ok();
     }
@@ -2226,6 +2371,9 @@ mod tests {
     #[test]
     fn a_retry_on_voxcpm2_feeds_the_transcript_as_prompt_text() {
         let piece = PieceVoice {
+            engine: None,
+            params: None,
+            language: None,
             voice: None,
             reference_audio: Some("/clips/voce.wav".into()),
             transcript: Some("il testo della registrazione".into()),
@@ -2251,6 +2399,9 @@ mod tests {
     #[test]
     fn a_retry_on_outetts_restores_the_speaker_profile() {
         let piece = PieceVoice {
+            engine: None,
+            params: None,
+            language: None,
             voice: Some("it-male-narrator".into()),
             reference_audio: None,
             transcript: None,

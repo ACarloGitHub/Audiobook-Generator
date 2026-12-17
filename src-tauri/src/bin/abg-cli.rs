@@ -1102,16 +1102,18 @@ fn validation_context(s: &Session, pm: &PluginManager) -> direction::ValidationC
     let engine = s.engine.clone();
     // One engine per character: every variant's voices are available so each
     // member is checked against the engine it names.
+    let known_engines = pm.list_available_models();
     let mut voices_by_engine: HashMap<String, Vec<String>> = HashMap::new();
-    for id in pm.list_available_models() {
-        let voices: Vec<String> = defaults_for(&id).voices.into_iter().map(|v| v.id).collect();
+    for id in &known_engines {
+        let voices: Vec<String> = defaults_for(id).voices.into_iter().map(|v| v.id).collect();
         if !voices.is_empty() {
-            voices_by_engine.insert(id, voices);
+            voices_by_engine.insert(id.clone(), voices);
         }
     }
     direction::ValidationContext {
         engine_id: engine,
         voices_by_engine,
+        known_engines,
         chapters,
         chunker_version: recovery::CURRENT_CHUNKER_VERSION,
         archive_transcripts: archive_transcripts(),
@@ -1800,9 +1802,15 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
         let voice = state.meta.voice.clone().or(s.voice.clone());
         let language = state.meta.language.clone().or(s.language.clone());
 
-        gpu_guard::ensure_gpu()?;
-        let plugin = create_plugin(&engine) .ok_or_else(|| anyhow::anyhow!("engine '{engine}' is not installed or model files missing"))?;
-        let handle = plugin.load_model(&engine).await?;
+        // Blocks of one chapter may belong to different engines: each engine
+        // is loaded once, on demand.
+        let mut live: HashMap<
+            String,
+            (
+                Arc<dyn BaseTTSPlugin>,
+                audiobook_generator_lib::base_plugin::EngineHandle,
+            ),
+        > = HashMap::new();
 
         let chapters: Vec<String> = match &chapter_filter {
             Some(c) => vec![c.clone()],
@@ -1823,29 +1831,48 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
             let total = fails.len();
             for (i, f) in fails.into_iter().enumerate() {
                 let wav = chapter_dir.join(format!("chunk_{:04}.wav", f.chunk_index + 1));
-                // With a cast, the block must be redone with the voice it was
-                // first spoken with, not with the single voice of the session.
+                // With a cast, the block must be redone with the voice and the
+                // engine it was first spoken with.
+                let mut block_engine = engine.clone();
                 let mut retry_voice = voice.clone();
                 let mut retry_reference = reference.clone();
                 let mut retry_extra = extra.clone();
+                let mut retry_language = language.clone();
                 if let Some(piece) = direction::piece_voice(
                     &book_dir,
                     &audiobook_generator_lib::config::paths::reference_voices_dir(),
                     &chapter,
                     f.chunk_index, ) {
+                    let piece_engine = piece.engine.clone().unwrap_or_else(|| engine.clone());
+                    if piece_engine != engine {
+                        retry_extra = piece.params.clone().unwrap_or_default();
+                    }
+                    if piece.language.is_some() {
+                        retry_language = piece.language.clone();
+                    }
                     retry_voice = piece.voice.clone();
                     retry_reference = piece.reference_audio.clone();
-                    piece.apply_to(&mut retry_extra, &engine, reference.as_deref());
+                    piece.apply_to(&mut retry_extra, &piece_engine, reference.as_deref());
+                    block_engine = piece_engine;
                 }
+                if !live.contains_key(&block_engine) {
+                    gpu_guard::ensure_gpu()?;
+                    let plugin = create_plugin(&block_engine).ok_or_else(|| {
+                        anyhow::anyhow!("engine '{block_engine}' is not installed or model files missing")
+                    })?;
+                    let handle = plugin.load_model(&block_engine).await?;
+                    live.insert(block_engine.clone(), (plugin, handle));
+                }
+                let (plugin, handle) = &live[&block_engine];
                 let request = SynthesizeRequest {
                     text: f.text.clone(),
                     output_path: wav.to_string_lossy().to_string(),
                     reference_audio: retry_reference,
-                    language: language.clone(),
+                    language: retry_language,
                     voice: retry_voice,
                     extra: retry_extra,
                 };
-                match plugin.synthesize(&handle, &request).await {
+                match plugin.synthesize(handle, &request).await {
                     Ok(()) => {
                         state.remove_failed(&chapter, f.chunk_index);
                         if !state.is_done(&chapter, f.chunk_index) {
@@ -1864,7 +1891,9 @@ async fn run_retry(book_dir: PathBuf, chapter_filter: Option<String>, job_id: St
                     &format!("Chapter '{chapter}': retrying chunk {} of {total}", i + 1), );
             }
         }
-        let _ = plugin.unload(&handle).await;
+        for (_, (plugin, handle)) in &live {
+            let _ = plugin.unload(handle).await;
+        }
         // The verdict is appended once, by `finish_job`, from the same folder.
         Ok(format!(
             "retry done: {ok} chunk(s) recovered, {failed_again} still failing." ))
@@ -3077,7 +3106,38 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
             rec = budget.chunk_max_chars,
             max = budget .chunk_max_chars_ceiling .unwrap_or(budget.chunk_max_chars) ), );
 
-    let n: usize = if params.engine.starts_with("Qwen3-TTS") {
+    let n: usize = if direction::cast_uses_other_engine(
+        &PathBuf::from(&params.output_dir),
+        &params.engine,
+    ) {
+        // A cast that names engines other than the book engine: every block
+        // goes to the engine of its speaker, in reading order.
+        let engine_c = params.engine.clone();
+        let epub = PathBuf::from(&params.epub);
+        let out = PathBuf::from(&params.output_dir);
+        tokio::task::spawn_blocking(move || {
+            let make = |id: &str| audiobook_generator_lib::plugin_manager::plugin_for_engine(id);
+            audiobook_generator_lib::book_run::synthesize_book(
+                audiobook_generator_lib::book_run::MixedRun {
+                    epub_path: &epub,
+                    output_dir: &out,
+                    max_words: params.max_words,
+                    max_chars: params.max_chars,
+                    ffmpeg: ffmpeg.as_deref(),
+                    book_engine: &engine_c,
+                    voice: params.voice.as_deref(),
+                    language: params.language.as_deref(),
+                    reference_audio: params.reference.as_deref(),
+                    extra: &params.extra,
+                    only: params.only.as_deref(),
+                    progress: Some(cb),
+                    make_plugin: &make,
+                },
+            )
+        })
+        .await
+        .context("synthesis task panicked")??
+    } else if params.engine.starts_with("Qwen3-TTS") {
         let paths = QwenPaths::from_app_data(&config::paths::storage_dir());
         let engine_c = params.engine.clone();
         let epub = PathBuf::from(&params.epub);

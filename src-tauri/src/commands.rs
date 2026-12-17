@@ -457,6 +457,58 @@ fn resolve_retry_params(
     })
 }
 
+/// One failed block's retry plan: the engine that spoke it (with a cast, the
+/// speaker's own) and the request that brings it back with the same voice,
+/// direction and parameters.
+struct BlockRetry {
+    engine: String,
+    request: SynthesizeRequest,
+}
+
+fn retry_request_for_block(
+    book_dir: &Path,
+    chapter: &str,
+    chunk_index: usize,
+    text: String,
+    output_path: &Path,
+    params: &RetryParams,
+) -> BlockRetry {
+    let archive_dir = crate::config::paths::reference_voices_dir();
+    let mut engine = params.engine_id.clone();
+    let mut voice = params.voice.clone();
+    let mut reference = params.reference_audio.clone();
+    let mut extra = params.extra.clone();
+    let mut language = params.language.clone();
+    // With a cast, a block is redone with the voice (and engine) it was first
+    // spoken with, not with the single voice of the recovery metadata.
+    if let Some(piece) = crate::direction::piece_voice(book_dir, &archive_dir, chapter, chunk_index) {
+        let block_engine = piece.engine.clone().unwrap_or_else(|| params.engine_id.clone());
+        if block_engine != params.engine_id {
+            // A block spoken by a character's own engine takes that character's
+            // parameters, never the book engine's.
+            extra = piece.params.clone().unwrap_or_default();
+        }
+        if piece.language.is_some() {
+            language = piece.language.clone();
+        }
+        voice = piece.voice.clone();
+        reference = piece.reference_audio.clone();
+        piece.apply_to(&mut extra, &block_engine, params.reference_audio.as_deref());
+        engine = block_engine;
+    }
+    BlockRetry {
+        engine,
+        request: SynthesizeRequest {
+            text,
+            output_path: output_path.to_string_lossy().to_string(),
+            reference_audio: reference,
+            language,
+            voice,
+            extra,
+        },
+    }
+}
+
 /// Retry synthesis of failed chunks, optionally with edited text.
 ///
 /// The engine and parameters come from the recovery metadata written during
@@ -485,17 +537,15 @@ pub async fn retry_failed_chunks(
         .map(|v| v.iter().map(|f| (f.chunk_index, f.text.clone())).collect())
         .unwrap_or_default();
 
-    let plugin = get_or_create_plugin(&params.engine_id, &pm)
-        .ok_or_else(|| format!("engine '{}' is not installed or model files missing", params.engine_id))?;
-    let handle = plugin
-        .load_model(&params.engine_id)
-        .await
-        .map_err(|e| format!("load failed: {e:#}"))?;
-
     STOP_FLAG.store(false, Ordering::SeqCst);
 
     let chapter_dir = book_dir.join(crate::utils::sanitize_filename(&chapter));
     std::fs::create_dir_all(&chapter_dir).map_err(|e| format!("create chapter dir: {e}"))?;
+
+    // Blocks of one chapter may belong to different engines: each engine is
+    // loaded once, on demand.
+    let mut live: std::collections::HashMap<String, (Arc<dyn BaseTTSPlugin>, EngineHandle)> =
+        std::collections::HashMap::new();
 
     let mut ok = 0usize;
     let mut still_failed = 0usize;
@@ -518,34 +568,22 @@ pub async fn retry_failed_chunks(
             continue;
         };
         let wav_path = chapter_dir.join(format!("chunk_{:04}.wav", idx + 1));
-        // With a cast, a block is redone with the voice it was first spoken
-        // with, not with the single voice written in the recovery metadata.
-        let mut retry_voice = params.voice.clone();
-        let mut retry_reference = params.reference_audio.clone();
-        let mut retry_extra = params.extra.clone();
-        if let Some(piece) = crate::direction::piece_voice(
-            &book_dir,
-            &crate::config::paths::reference_voices_dir(),
-            &chapter,
-            *idx,
-        ) {
-            retry_voice = piece.voice.clone();
-            retry_reference = piece.reference_audio.clone();
-            piece.apply_to(&mut retry_extra, &params.engine_id, params.reference_audio.as_deref());
+        let block = retry_request_for_block(&book_dir, &chapter, *idx, text.clone(), &wav_path, &params);
+        if !live.contains_key(&block.engine) {
+            let plugin = get_or_create_plugin(&block.engine, &pm)
+                .ok_or_else(|| format!("engine '{}' is not installed or model files missing", block.engine))?;
+            let handle = plugin
+                .load_model(&block.engine)
+                .await
+                .map_err(|e| format!("load failed: {e:#}"))?;
+            live.insert(block.engine.clone(), (plugin, handle));
         }
-        let request = SynthesizeRequest {
-            text: text.clone(),
-            output_path: wav_path.to_string_lossy().to_string(),
-            reference_audio: retry_reference,
-            language: params.language.clone(),
-            voice: retry_voice,
-            extra: retry_extra,
-        };
+        let (plugin, handle) = &live[&block.engine];
         let _ = app.emit(
             "generation-progress",
             format!("Retrying chunk {}...", idx + 1),
         );
-        match plugin.synthesize(&handle, &request).await {
+        match plugin.synthesize(handle, &block.request).await {
             Ok(()) => {
                 state.remove_failed(&chapter, *idx);
                 if !state.is_done(&chapter, *idx) {
@@ -575,7 +613,9 @@ pub async fn retry_failed_chunks(
             .map_err(|e| format!("recovery save failed: {e:#}"))?;
     }
 
-    let _ = plugin.unload(&handle).await;
+    for (_, (plugin, handle)) in &live {
+        let _ = plugin.unload(handle).await;
+    }
 
     let summary = format!(
         "{} retried OK, {} still failed{}",
@@ -623,17 +663,27 @@ pub async fn split_and_retry_chunk(
         return Err("text is too short to split into parts".to_string());
     }
 
-    let plugin = get_or_create_plugin(&params.engine_id, &pm)
-        .ok_or_else(|| format!("engine '{}' is not installed or model files missing", params.engine_id))?;
-    let handle = plugin
-        .load_model(&params.engine_id)
-        .await
-        .map_err(|e| format!("load failed: {e:#}"))?;
-
     STOP_FLAG.store(false, Ordering::SeqCst);
 
     let chapter_dir = book_dir.join(crate::utils::sanitize_filename(&chapter));
     std::fs::create_dir_all(&chapter_dir).map_err(|e| format!("create chapter dir: {e}"))?;
+
+    // The chunk belongs to one character: its own engine and voice, as it
+    // was first spoken.
+    let template = retry_request_for_block(
+        &book_dir,
+        &chapter,
+        chunk_index,
+        text.clone(),
+        &chapter_dir.join(format!("chunk_{:04}.wav", chunk_index + 1)),
+        &params,
+    );
+    let plugin = get_or_create_plugin(&template.engine, &pm)
+        .ok_or_else(|| format!("engine '{}' is not installed or model files missing", template.engine))?;
+    let handle = plugin
+        .load_model(&template.engine)
+        .await
+        .map_err(|e| format!("load failed: {e:#}"))?;
 
     let mut failures: Vec<String> = Vec::new();
     let mut stopped = false;
@@ -651,14 +701,9 @@ pub async fn split_and_retry_chunk(
             );
             continue;
         }
-        let request = SynthesizeRequest {
-            text: part_text.clone(),
-            output_path: part_path.to_string_lossy().to_string(),
-            reference_audio: params.reference_audio.clone(),
-            language: params.language.clone(),
-            voice: params.voice.clone(),
-            extra: params.extra.clone(),
-        };
+        let mut request = template.request.clone();
+        request.text = part_text.clone();
+        request.output_path = part_path.to_string_lossy().to_string();
         let _ = app.emit(
             "generation-progress",
             format!("Synthesizing part {}/{} of chunk {}...", k + 1, parts.len(), chunk_index + 1),
@@ -1004,6 +1049,52 @@ pub async fn start_generation(
     STOP_FLAG.store(false, Ordering::SeqCst);
 
     let max_chars_resolved = max_chars.unwrap_or(800);
+
+    // A cast that names engines other than the book engine: every block goes to
+    // the engine of its speaker, in reading order.
+    if crate::direction::cast_uses_other_engine(&output_dir, &engine_id) {
+        let epub_task = epub.clone();
+        let out_task = out.clone();
+        let ffmpeg_task = ffmpeg.clone();
+        let book_engine_task = engine_id.clone();
+        let voice_task = voice.clone();
+        let lang_task = language.clone();
+        let ref_audio_task = reference_audio.clone();
+        let extra_task = extra_map.clone();
+        let only_task = only_chapters.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
+                let _ = app_for_task.emit("generation-progress", msg.to_string());
+            });
+            let make = |id: &str| crate::plugin_manager::plugin_for_engine(id);
+            crate::book_run::synthesize_book(crate::book_run::MixedRun {
+                epub_path: &epub_task,
+                output_dir: &out_task,
+                max_words,
+                max_chars: max_chars_resolved,
+                ffmpeg: ffmpeg_task.as_deref(),
+                book_engine: &book_engine_task,
+                voice: voice_task.as_deref(),
+                language: lang_task.as_deref(),
+                reference_audio: ref_audio_task.as_deref(),
+                extra: &extra_task,
+                only: only_task.as_deref(),
+                progress: Some(cb),
+                make_plugin: &make,
+            })
+        })
+        .await
+        .map_err(|e| format!("synthesis task panicked: {e}"))?;
+
+        let _ = app.emit("generation-complete", ());
+        if result.is_ok() {
+            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
+        }
+        update_registry_for_book(&output_dir, Some(&engine_id));
+        crate::history::sync_converted_from_disk(&output_dir);
+        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
+    }
 
     // Qwen3-TTS path
     let qwen_any = plugin.as_any();

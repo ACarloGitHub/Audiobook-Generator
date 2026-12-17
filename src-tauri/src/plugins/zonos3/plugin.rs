@@ -1421,6 +1421,16 @@ pub fn synthesize_book(
                 extra: chunk_extra,
             };
 
+            pieces.pieces.push(crate::direction::Piece {
+                index: j,
+                speaker: speaker_id.clone().unwrap_or_default(),
+                engine: None,
+                direction: direction_of_piece.clone(),
+                chars: chunk_text.chars().count(),
+                file: wav_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string()),
+            });
             match plugin.generate_chunk(&handle, &request) {
                 Ok(()) => {
                     // A block shorter than its own text deserves was truncated by
@@ -1462,17 +1472,7 @@ pub fn synthesize_book(
                         }
                         recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
                     } else {
-                        recovery_state.mark_done(&chapter.title, j);
-                        pieces.pieces.push(crate::direction::Piece {
-                            index: j,
-                            speaker: speaker_id.clone().unwrap_or_default(),
-                            direction: direction_of_piece.clone(),
-                            chars: chunk_text.chars().count(),
-                            file: wav_path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string()),
-                        });
-                        wavs.push(wav_path);
+                        recovery_state.mark_done(&chapter.title, j);                        wavs.push(wav_path);
                         done_count += 1;
                     }
                 }
