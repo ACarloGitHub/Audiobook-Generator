@@ -49,6 +49,93 @@ export interface AppState {
   engineParamOverrides: Record<string, string>;
   progressLog: string;
   generationRunning: boolean;
+  /** Output folder of the loaded book (where cast/ lives), relative or absolute. */
+  bookDir: string | null;
+  /** The character list of the loaded book, read from its cast folder. */
+  bookCast: CastView | null;
+  /** Character being edited in Configuration (null = the book defaults). */
+  selectedCastId: string | null;
+  /** Book-default voice settings stashed while a character is edited. */
+  castSessionStash: VoiceSettingsSnapshot | null;
+  /** Settings of the character when it was loaded: the draft is dirty when
+   *  the current settings differ from this baseline. */
+  castDraftBaseline: CastSettings | null;
+  /** Short notes for the Assistant chat (e.g. a character saved here). */
+  assistantNotices: string[];
+}
+
+export interface CastDirectionView {
+  controls?: Record<string, number> | null;
+  accents?: Record<string, number> | null;
+  instruct?: string | null;
+}
+
+export interface CastCharacterView {
+  id: string;
+  name?: string | null;
+  engine?: string | null;
+  language?: string | null;
+  params?: Record<string, string> | null;
+  voice_ref?: string | null;
+  voice?: string | null;
+  reference_audio?: string | null;
+  direction?: CastDirectionView | null;
+  color?: string | null;
+  role?: string | null;
+  description?: string | null;
+  notes?: string | null;
+  voice_set_by?: string | null;
+}
+
+export interface CastView {
+  exists: boolean;
+  book_dir?: string;
+  default_speaker?: string | null;
+  cast: CastCharacterView[];
+  reading?: { chapter?: string | null; note?: string | null } | null;
+  coverage?: { chapter: string; marks: number }[];
+}
+
+/** One character's voice settings, the unit Configuration writes on Save. */
+export interface CastSettings {
+  engine: string;
+  voice: string | null;
+  language: string | null;
+  reference_audio: string | null;
+  params: Record<string, string>;
+  direction: CastDirectionView | null;
+}
+
+/** Voice-related fields of the Configuration panel, for stash/restore. */
+export interface VoiceSettingsSnapshot {
+  selectedEngineId: string;
+  selectedLanguage: string;
+  selectedVoiceId: string;
+  referenceWavPath: string | null;
+  referenceTranscript: string;
+  referenceInfo: import("./types").ReferenceInfo | null;
+  qwenInstruct: string;
+  outeSpeakerJsonPath: string | null;
+  voxMode: "design" | "clone" | "ultimate";
+  voxVoiceDescription: string;
+  zonosDevice: "auto" | "gpu" | "cpu";
+  zonosUseReference: boolean;
+  zonosControls: import("./types").ZonosControlsUI | null;
+  zonosSteer: Record<string, number>;
+  zonosSteerInstalled: boolean;
+  engineVoices: import("./types").VoiceDescriptor[];
+  engineSupportedLanguages: string[];
+  engineVoiceCloning: boolean;
+  engineGeneration: Record<string, GenerationParam>;
+  engineParamOverrides: Record<string, string>;
+  chunkStrategy: "Word Count Approx" | "Character Limit";
+  chunkMinWords: number;
+  chunkMaxWords: number;
+  chunkMaxChars: number;
+  chunkMaxCharsCeiling: number | null;
+  chunkMaxCharsByLang: Record<string, number>;
+  selectedSeparator: string;
+  replaceGuillemets: boolean;
 }
 
 export const state: AppState = {
@@ -93,6 +180,12 @@ export const state: AppState = {
   engineParamOverrides: {},
   progressLog: "",
   generationRunning: false,
+  bookDir: null,
+  bookCast: null,
+  selectedCastId: null,
+  castSessionStash: null,
+  castDraftBaseline: null,
+  assistantNotices: [],
 };
 
 export const SEPARATOR_OPTIONS = [

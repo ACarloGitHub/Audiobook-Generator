@@ -32,6 +32,7 @@ import {
 } from "./frontend/aurawrite";
 import type { AurawriteState } from "./frontend/aurawrite";
 import { initWizard, renderWizard, attachWizardListeners } from "./frontend/wizard";
+import { loadBookCast, restoreVoiceSettings } from "./frontend/cast-config";
 
 let engineStatus: EngineStatus = {
   active_engine: null,
@@ -183,7 +184,7 @@ function attachAllListeners(): void {
   attachEpubListeners(render, (info) => {
     bookInfo = info;
     state.selectedChapters = new Set(info.chapters.map((c) => c.title));
-    render();
+    void refreshBookCast().then(() => render());
   });
   attachGenerateListeners(bookInfo, refreshEngineStatus);
   attachRecoveryListeners(render);
@@ -242,11 +243,31 @@ async function loadBookIntoGenerate(path: string): Promise<void> {
     state.audioBookTitle = info.title.trim() || fromFile;
     bookInfo = info;
     state.selectedChapters = new Set(info.chapters.map((c) => c.title));
+    await refreshBookCast();
     state.currentPanel = "generate";
     render();
   } catch (e) {
     console.error("[aurawrite] failed to load book:", e);
   }
+}
+
+/** The output folder of the loaded book: where its cast/ folder lives. */
+function bookDirForBook(): string | null {
+  if (!bookInfo) return null;
+  const safeTitle = bookInfo.title.replace(/[^a-zA-Z0-9-_ ]/g, "_").trim() || "audiobook";
+  return state.generateOutputPath ? `${state.generateOutputPath}/${safeTitle}` : safeTitle;
+}
+
+/** Read the loaded book's cast; leave any character edit before the book changes. */
+async function refreshBookCast(): Promise<void> {
+  if (state.selectedCastId !== null) {
+    if (state.castSessionStash) restoreVoiceSettings(state, state.castSessionStash);
+    state.selectedCastId = null;
+    state.castSessionStash = null;
+    state.castDraftBaseline = null;
+  }
+  state.bookDir = bookDirForBook();
+  state.bookCast = state.bookDir ? await loadBookCast(state.bookDir) : null;
 }
 
 /** Open a job from History / AuraWrite, resuming or restarting it. */
@@ -297,6 +318,7 @@ async function loadJob(job: HistoryJobView, restart: boolean): Promise<void> {
     state.selectedChapters = restart
       ? new Set(info.chapters.map((c) => c.title))
       : remainingChapters(info, job);
+    await refreshBookCast();
     state.currentPanel = "generate";
     render();
   } catch (e) {

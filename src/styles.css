@@ -504,3 +504,52 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   color: var(--text-dim);
   white-space: nowrap;
 }
+
+/* Configuration: character chips and the per-character edit banner */
+.cast-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.cast-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.9em;
+}
+.cast-chip-active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.cast-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.cast-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.cast-banner-actions {
+  display: inline-flex;
+  gap: 8px;
+}
