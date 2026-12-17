@@ -161,6 +161,7 @@ pub fn run() {
             commands::voice_archive_list,
             commands::voice_archive_remove,
             web_tools::web_search,
+            web_tools::web_wikipedia,
             web_tools::web_fetch,
             commands::list_models,
             commands::is_model_installed,

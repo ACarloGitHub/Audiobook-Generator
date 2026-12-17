@@ -26,6 +26,15 @@ interface FoundCall extends ToolCall {
 const TOOL_TAG_RE = /<tool\s+name=["']([^"']+)["']\s*>/g;
 const SPECIAL_TOKEN_RE = /<\/?[｜|][^<>]*>/g;
 
+// The model's own special-token invocation form, built without the literal
+// token characters so this source never carries them.
+const VBAR = String.fromCharCode(0xff5c);
+const DSML_INVOKE_RE = new RegExp(
+    "<" + VBAR + "DSML" + VBAR + "\\s*invoke\\s+name=[\\u0022']([^\\u0022']+)[\\u0022']\\s*>",
+    "g",
+);
+const AFTER_TOKEN_RE = new RegExp("^\\s*<\\/?[\\uFF5C|][^<>]*>");
+
 function balancedJsonSpan(text: string, from: number): number {
     if (text[from] !== "{") return -1;
     let depth = 0;
@@ -81,6 +90,44 @@ function findToolCalls(reply: string): FoundCall[] {
         out.push({ name, args, start: match.index, end });
         TOOL_TAG_RE.lastIndex = end;
     }
+    // The model's native tool-call form: an invoke token with the tool name,
+    // then a JSON object, then its own closing tokens. Calls already taken from
+    // our own tag form are not taken twice.
+    DSML_INVOKE_RE.lastIndex = 0;
+    let native: RegExpExecArray | null;
+    while ((native = DSML_INVOKE_RE.exec(reply)) !== null) {
+        const start = native.index;
+        if (out.some((c) => start >= c.start && start < c.end)) continue;
+        const name = native[1];
+        const between = reply.slice(native.index + native[0].length);
+        const braceOffset = between.indexOf("{");
+        if (braceOffset === -1) continue;
+        // Only tokens may sit between the invoke token and its JSON body.
+        if (between.slice(0, braceOffset).replace(/<[^<>]*>/g, "").trim() !== "") continue;
+        const brace = native.index + native[0].length + braceOffset;
+        const jsonEnd = balancedJsonSpan(reply, brace);
+        if (jsonEnd === -1) continue;
+        const raw = reply.slice(brace, jsonEnd);
+        let args: Record<string, unknown>;
+        try {
+            const parsed: unknown = JSON.parse(raw);
+            args =
+                parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                    ? (parsed as Record<string, unknown>)
+                    : { input: parsed };
+        } catch {
+            args = { __parse_error: raw.slice(0, 200) };
+        }
+        let end = jsonEnd;
+        let after = AFTER_TOKEN_RE.exec(reply.slice(end));
+        while (after) {
+            end += after[0].length;
+            after = AFTER_TOKEN_RE.exec(reply.slice(end));
+        }
+        out.push({ name, args, start, end });
+        DSML_INVOKE_RE.lastIndex = end;
+    }
+    out.sort((a, b) => a.start - b.start);
     return out;
 }
 
@@ -88,6 +135,7 @@ function findToolCalls(reply: string): FoundCall[] {
 export function cleanReplyText(text: string): string {
     return text
         .replace(/<\/tool\s*>/gi, "")
+        .replace(/<tool\s+name=[^>]*>/gi, "")
         .replace(SPECIAL_TOKEN_RE, "")
         .replace(/\n{3,}/g, "\n\n")
         .trim();

@@ -71,19 +71,42 @@ const CLOSE_PROMPT =
 const WEB_QUERY_TOOL: ToolDefinition = {
     name: "web_query",
     description:
-        "Search DuckDuckGo or read one page as text. action=search with query (and optional limit); action=fetch with url. " +
-        "Only the words searched and the address read leave this computer.",
+        "Professional web sources first. action=wikipedia: search Wikipedia in the book's language and read the article (optional title); " +
+        "action=search: DuckDuckGo, optional site (e.g. it.wikipedia.org) and limit, preferred encyclopedic sources come first; " +
+        "action=fetch: read a URL as text. Use Wikipedia and encyclopedic/publisher sources; never rely on homework sites. " +
+        "Only the query and the address read leave this computer.",
     inputSchema: {
         type: "object",
         properties: {
-            action: { type: "string", enum: ["search", "fetch"] },
+            action: { type: "string", enum: ["wikipedia", "search", "fetch"] },
             query: { type: "string" },
             url: { type: "string" },
             limit: { type: "number" },
+            site: { type: "string" },
+            title: { type: "string" },
+            language: { type: "string" },
         },
         required: ["action"],
     },
 };
+
+/** What the executable lacks compared to the app, or null when it is current. */
+export function cliOutdatedReason(tools: ToolDefinition[] | null): string | null {
+    if (!tools) return null;
+    const actions = (name: string): string[] => {
+        const tool = tools.find((t) => t.name === name);
+        const props = (
+            tool?.inputSchema as { properties?: Record<string, { enum?: string[] }> } | undefined
+        )?.properties;
+        return props?.action?.enum ?? [];
+    };
+    const missing: string[] = [];
+    if (!actions("configure").includes("set_library")) missing.push("configure set_library");
+    if (!actions("book").includes("register")) missing.push("book register");
+    if (!actions("cast").includes("sheet")) missing.push("cast sheet");
+    if (!actions("cast").includes("candidates")) missing.push("cast candidates");
+    return missing.length > 0 ? missing.join(", ") : null;
+}
 
 let messages: ChatEntry[] = [];
 let sessionId: string | null = null;
@@ -296,15 +319,26 @@ async function runTool(call: ToolCall): Promise<{ text: string; isError: boolean
                 };
             }
             const action = String(call.args.action ?? "search");
-            if (action === "fetch") {
+            if (action === "wikipedia") {
+                result = await invoke<string>("web_wikipedia", {
+                    query: String(call.args.query ?? call.args.title ?? ""),
+                    language:
+                        typeof call.args.language === "string"
+                            ? call.args.language
+                            : lastBookInfo?.language ?? null,
+                    title: typeof call.args.title === "string" ? call.args.title : null,
+                });
+            } else if (action === "fetch") {
                 result = await invoke<string>("web_fetch", { url: String(call.args.url ?? "") });
             } else {
                 const query = String(call.args.query ?? "");
                 const limit = typeof call.args.limit === "number" ? call.args.limit : undefined;
-                result =
-                    limit === undefined
-                        ? await invoke<string>("web_search", { query })
-                        : await invoke<string>("web_search", { query, limit });
+                const site = typeof call.args.site === "string" ? call.args.site : undefined;
+                result = await invoke<string>("web_search", {
+                    query,
+                    ...(limit === undefined ? {} : { limit }),
+                    ...(site ? { site } : {}),
+                });
             }
         } else {
             result = await invoke<string>("assistant_call_tool", {
@@ -405,6 +439,14 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
     try {
         const guide = await getGuide();
         const tools = await getTools();
+        const outdated = cliOutdatedReason(tools);
+        if (outdated) {
+            messages.push({
+                role: "assistant",
+                content: `The abg-cli executable is older than the app (missing: ${outdated}). Rebuild it with "cargo build --bin abg-cli" (or reinstall the app), then try again.`,
+            });
+            return;
+        }
         const toolList = webSearchEnabled() ? [...tools, WEB_QUERY_TOOL] : [...tools];
         const register = await registerSection();
         const systemPrompt = `${guide}\n\n${bookContext()}${register}\n\n${buildToolInstructions(toolList)}`;
@@ -803,6 +845,12 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
     const status = statusMessage ? `<p class="field-help">${escapeHtml(statusMessage)}</p>` : "";
     const usage = contextStatsHtml();
     const title = sessionId ? sessionTitle(sessionId) : "New chat";
+    const outdated = cliOutdatedReason(toolsCache);
+    const outdatedHtml = outdated
+        ? `<p class="field-help chat-context-danger">The abg-cli executable is older than the app (missing: ${escapeHtml(
+              outdated,
+          )}). Rebuild it with "cargo build --bin abg-cli" or reinstall the app.</p>`
+        : "";
     return `
       <div class="assistant-pane-head">
         <h2>Chat${sessionClosed ? " (closed)" : ""}</h2>
@@ -831,6 +879,7 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
         <button class="btn-secondary" id="chat-delete-btn" ${busy ? "disabled" : ""} title="Delete this conversation">✕</button>
       </div>
       ${status}
+      ${outdatedHtml}
       ${usage}
       <div class="chat-log" id="chat-log">${messagesHtml()}</div>
       <div class="chat-input-row">
@@ -1040,6 +1089,9 @@ function attachCandidateHandlers(render: () => void): void {
 
 export function attachChatListeners(render: () => void): void {
     void ensureChatLoaded(render);
+    if (toolsCache === null) {
+        void getTools().then(() => render());
+    }
     attachDivider(render);
     attachCandidateHandlers(render);
 

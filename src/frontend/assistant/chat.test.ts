@@ -48,3 +48,29 @@ describe("assistant context counter", () => {
     expect(computeContextStats("openai", "", 1000, 1000)).toBeNull();
   });
 });
+
+import { cliOutdatedReason } from "./chat";
+
+describe("stale abg-cli detection", () => {
+    it("has nothing to report when every new action is present", () => {
+        const tools = [
+            { name: "configure", inputSchema: { properties: { action: { enum: ["set", "set_library"] } } } },
+            { name: "book", inputSchema: { properties: { action: { enum: ["load", "register"] } } } },
+            { name: "cast", inputSchema: { properties: { action: { enum: ["set", "sheet", "candidates"] } } } },
+        ];
+        expect(cliOutdatedReason(tools)).toBeNull();
+    });
+
+    it("names the missing actions of an old executable", () => {
+        const tools = [
+            { name: "configure", inputSchema: { properties: { action: { enum: ["set"] } } } },
+            { name: "book", inputSchema: { properties: { action: { enum: ["load"] } } } },
+            { name: "cast", inputSchema: { properties: { action: { enum: ["set", "add"] } } } },
+        ];
+        const reason = cliOutdatedReason(tools);
+        expect(reason).toContain("configure set_library");
+        expect(reason).toContain("book register");
+        expect(reason).toContain("cast sheet");
+        expect(reason).toContain("cast candidates");
+    });
+});

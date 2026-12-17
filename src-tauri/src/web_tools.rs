@@ -159,9 +159,13 @@ fn client() -> reqwest::Client {
 }
 
 /// DuckDuckGo search. Returns a readable list; the query is the only thing sent.
-pub async fn search(query: &str, limit: Option<usize>) -> Result<String, String> {
+pub async fn search(query: &str, limit: Option<usize>, site: Option<&str>) -> Result<String, String> {
     let max = limit.unwrap_or(8).clamp(1, 20);
-    let body = format!("q={}&kl=wt-wt", encode_query(query));
+    let full_query = match site.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(domain) => format!("{query} site:{domain}"),
+        None => query.to_string(),
+    };
+    let body = format!("q={}&kl=wt-wt", encode_query(&full_query));
     let response = client()
         .post("https://lite.duckduckgo.com/lite/")
         .header("Accept", "text/html")
@@ -181,7 +185,7 @@ pub async fn search(query: &str, limit: Option<usize>) -> Result<String, String>
             "DuckDuckGo asked for anti-bot verification: try again in a few minutes".to_string(),
         );
     }
-    let results = parse_results(&html, max);
+    let results = rank_results(parse_results(&html, max * 2), max);
     if results.is_empty() {
         return Ok(format!("No results found for \"{query}\"."));
     }
@@ -225,8 +229,12 @@ pub async fn fetch(url: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn web_search(query: String, limit: Option<usize>) -> Result<String, String> {
-    search(&query, limit).await
+pub async fn web_search(
+    query: String,
+    limit: Option<usize>,
+    site: Option<String>,
+) -> Result<String, String> {
+    search(&query, limit, site.as_deref()).await
 }
 
 #[tauri::command]
@@ -263,5 +271,207 @@ mod tests {
         assert!(text.contains("Un & due"));
         assert!(!text.contains("alert"));
         assert!(!text.contains("color:red"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Professional sources first: Wikipedia (MediaWiki API) and domain ranking.
+
+/// Domains that carry encyclopedic, bibliographic or publisher information.
+/// Search results from these come first; homework sites never do.
+pub const PREFERRED_DOMAINS: &[&str] = &[
+    "wikipedia.org",
+    "wikidata.org",
+    "wikisource.org",
+    "britannica.com",
+    "treccani.it",
+    "tolkiengateway.net",
+    "openlibrary.org",
+    "goodreads.com",
+    "books.google.",
+    "archive.org",
+    "worldcat.org",
+    "loc.gov",
+];
+
+pub fn is_preferred_domain(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    PREFERRED_DOMAINS.iter().any(|d| lower.contains(d))
+}
+
+/// Stable sort: preferred domains first, original order otherwise.
+pub fn rank_results(mut results: Vec<(String, String, String)>, max: usize) -> Vec<(String, String, String)> {
+    results.sort_by_key(|(_, url, _)| if is_preferred_domain(url) { 0 } else { 1 });
+    results.truncate(max);
+    results
+}
+
+/// Language label (as the app names it) or code → Wikipedia language code.
+pub fn wikipedia_language_code(label: Option<&str>) -> &'static str {
+    match label
+        .map(|s| s.trim().to_lowercase())
+        .as_deref()
+        .unwrap_or("")
+    {
+        "italian" | "it" => "it",
+        "english" | "en" => "en",
+        "french" | "fr" => "fr",
+        "spanish" | "es" => "es",
+        "german" | "de" => "de",
+        "portuguese" | "pt" => "pt",
+        "russian" | "ru" => "ru",
+        "japanese" | "ja" => "ja",
+        "korean" | "ko" => "ko",
+        "chinese" | "zh" => "zh",
+        "dutch" | "nl" => "nl",
+        "polish" | "pl" => "pl",
+        "swedish" | "sv" => "sv",
+        "greek" | "el" => "el",
+        "arabic" | "ar" => "ar",
+        "hebrew" | "he" => "he",
+        "turkish" | "tr" => "tr",
+        "czech" | "cs" => "cs",
+        "hungarian" | "hu" => "hu",
+        _ => "en",
+    }
+}
+
+pub fn parse_wikipedia_search(json: &str) -> Vec<(String, String)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    value
+        .pointer("/query/search")
+        .and_then(|s| s.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    let title = r.get("title")?.as_str()?.to_string();
+                    let snippet = r
+                        .get("snippet")
+                        .and_then(|s| s.as_str())
+                        .map(strip_html)
+                        .unwrap_or_default();
+                    Some((title, snippet))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_wikipedia_extract(json: &str) -> Option<(String, String)> {
+    let value = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let pages = value.pointer("/query/pages")?.as_object()?;
+    let page = pages.values().next()?;
+    let title = page.get("title")?.as_str()?.to_string();
+    let extract = page.get("extract")?.as_str()?.to_string();
+    Some((title, extract))
+}
+
+/// Search Wikipedia in one language; with `title`, read that article as text.
+/// Without `title` it returns the best titles and the opening of the first.
+pub async fn wikipedia(query: &str, language: Option<&str>, title: Option<&str>) -> Result<String, String> {
+    let lang = wikipedia_language_code(language);
+    let client = client();
+    let mut chosen = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let mut found: Vec<(String, String)> = Vec::new();
+    if chosen.is_none() {
+        let url = format!(
+            "https://{lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=5&format=json",
+            encode_query(query)
+        );
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("wikipedia search failed: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!("wikipedia answered {}", response.status()));
+        }
+        let body = response.text().await.map_err(|e| e.to_string())?;
+        found = parse_wikipedia_search(&body);
+        if found.is_empty() {
+            return Ok(format!("No Wikipedia ({lang}) articles found for \"{query}\"."));
+        }
+        chosen = Some(found[0].0.clone());
+    }
+    let Some(title) = chosen else {
+        return Ok(String::new());
+    };
+    let extract_url = format!(
+        "https://{lang}.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1&titles={}&format=json",
+        encode_query(&title)
+    );
+    let response = client
+        .get(&extract_url)
+        .send()
+        .await
+        .map_err(|e| format!("wikipedia read failed: {e}"))?;
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    let extract = parse_wikipedia_extract(&body);
+    let mut out = String::new();
+    if !found.is_empty() {
+        out.push_str(&format!("Wikipedia ({lang}) results for \"{query}\":\n"));
+        for (i, (t, s)) in found.iter().enumerate() {
+            out.push_str(&format!("{}. {t} — {s}\n", i + 1));
+        }
+        out.push('\n');
+    }
+    match extract {
+        Some((t, text)) => {
+            out.push_str(&format!("=== {t} ({lang}.wikipedia.org) ===\n{}", truncate(&text, MAX_FETCH_CHARS)));
+        }
+        None => out.push_str(&format!("(no extract found for \"{title}\")")),
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn web_wikipedia(
+    query: String,
+    language: Option<String>,
+    title: Option<String>,
+) -> Result<String, String> {
+    wikipedia(&query, language.as_deref(), title.as_deref()).await
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+
+    #[test]
+    fn wikipedia_language_codes_follow_the_book_language() {
+        assert_eq!(wikipedia_language_code(Some("Italian")), "it");
+        assert_eq!(wikipedia_language_code(Some("fr")), "fr");
+        assert_eq!(wikipedia_language_code(None), "en");
+        assert_eq!(wikipedia_language_code(Some("Klingon")), "en");
+    }
+
+    #[test]
+    fn preferred_domains_come_before_homework_sites() {
+        let results = vec![
+            ("Compiti".to_string(), "https://www.studentville.it/lotr".to_string(), String::new()),
+            ("Voce enciclopedica".to_string(), "https://it.wikipedia.org/wiki/Il_Signore_degli_Anelli".to_string(), String::new()),
+            ("Skuola".to_string(), "https://www.skuola.net/x".to_string(), String::new()),
+            ("Tolkien Gateway".to_string(), "https://tolkiengateway.net/wiki/Main_Page".to_string(), String::new()),
+        ];
+        let ranked = rank_results(results, 4);
+        assert!(is_preferred_domain(&ranked[0].1));
+        assert!(is_preferred_domain(&ranked[1].1));
+        assert!(!is_preferred_domain(&ranked[2].1));
+        assert_eq!(ranked[0].0, "Voce enciclopedica");
+        assert_eq!(ranked[1].0, "Tolkien Gateway");
+    }
+
+    #[test]
+    fn parses_a_mediawiki_search_and_extract() {
+        let search = r#"{"query":{"search":[{"title":"Frodo Baggins","snippet":"<span>hobbit</span> del libro"}]}}"#;
+        let rows = parse_wikipedia_search(search);
+        assert_eq!(rows[0].0, "Frodo Baggins");
+        assert!(rows[0].1.contains("hobbit del libro"));
+        let extract = r#"{"query":{"pages":{"1":{"title":"Frodo Baggins","extract":"Frodo è un hobbit."}}}}"#;
+        let (title, text) = parse_wikipedia_extract(extract).unwrap();
+        assert_eq!(title, "Frodo Baggins");
+        assert_eq!(text, "Frodo è un hobbit.");
     }
 }

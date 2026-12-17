@@ -141,6 +141,10 @@ npm install
 npm run tauri:dev
 ```
 
+The Assistant chat calls the `abg-cli` executable next to the app binary: rebuild it with
+`cargo build --bin abg-cli` inside `src-tauri` whenever its source changes (the app warns
+in the chat when the executable is older than the app).
+
 Engine binaries are not built by `tauri dev`. For development, stage them in
 `src-tauri/sidecars/bundled/<engine>/` (`qwentts`, `voxcpm2`, `audio8`,
 `llama.cpp`, `cuda-shared`); model weights are downloaded from the Models panel

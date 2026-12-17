@@ -1316,30 +1316,47 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
             }
             let (ref_errors, ref_warnings) = resolve_voice_refs(&mut cast, &archive_dir);
             // Validate the cast alone: marks are checked chapter by chapter.
+            // A character without a voice is a DRAFT state, not a blocker: the
+            // cast is written so the Characters panel shows the names, and the
+            // missing voices are reported again by `validate` before generating.
             let document = direction::document_from(&cast, &[]);
             let report = direction::validate(&document, &ctx);
-            let mut errors = ref_errors;
-            errors.extend(report.errors.into_iter().filter(|e| !e.contains("there are no marks")));
+            let mut errors: Vec<String> = ref_errors;
+            let mut draft_warnings: Vec<String> = Vec::new();
+            for e in report.errors {
+                if e.contains("there are no marks") {
+                    continue;
+                }
+                if e.contains("has neither a voice nor a reference_audio") {
+                    draft_warnings.push(format!("{e} (draft cast: the cast IS saved; assign voices before generating)"));
+                } else {
+                    errors.push(e);
+                }
+            }
             if !errors.is_empty() {
                 return Ok(serde_json::to_string_pretty(&serde_json::json!({
                     "ok": false,
+                    "saved": false,
                     "file": null,
                     "errors": errors,
                     "warnings": report.warnings,
                     "cast": cast.cast.len(),
                     "marks": 0,
+                    "note": "ok:false means NOTHING was written. Fix the errors and call cast action=set again.",
                 }))?);
             }
             let path = direction::save_cast(&dir, &cast)?;
             let mut warnings = ref_warnings;
             warnings.extend(report.warnings);
+            warnings.extend(draft_warnings);
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true,
+                "saved": true,
                 "file": path.to_string_lossy().to_string(),
                 "errors": [],
                 "warnings": warnings,
                 "cast": cast.cast.len(),
-                "hint": "now add the marks chapter by chapter with action=add",
+                "hint": "the cast is saved. Fill the sheets with cast action=sheet, then add marks with action=add; validate reports the characters that still have no voice",
             }))?)
         }
         // One chapter at a time: never rewrites the other chapters.
@@ -1377,6 +1394,7 @@ fn tool_cast(pm: &PluginManager, args: &serde_json::Value) -> Result<String> {
             if !errors.is_empty() {
                 return Ok(serde_json::to_string_pretty(&serde_json::json!({
                     "ok": false,
+                    "saved": false,
                     "file": null,
                     "chapter": chapter,
                     "errors": errors,
@@ -1603,13 +1621,14 @@ fn tool_book(args: &serde_json::Value) -> Result<String> {
                         serde_json::json!({
                             "chapter": c.title,
                             "total_chars": c.text.chars().count(),
+                            "title_only": chapter_is_title_only(&c.text),
                             "chunks": chunk_budget.map(|b| chunker::chunk_text(&c.text, 1000, b, preview_language).len()),
                         })
                     }) .collect();
                 return Ok(serde_json::to_string_pretty(&serde_json::json!({
                     "book": title,
                     "chapters": listing,
-                    "hint": "pass chapter=<name> to read one; pages are bounded by limit, follow next_offset",
+                    "hint": "pass chapter=<name> to read one; pages are bounded by limit, follow next_offset. title_only chapters are headings/front matter: skip them and start from the chapter with real text where the story begins",
                 }))?);
             };
 
@@ -1756,12 +1775,31 @@ fn count_occurrences(haystack: &str, needle: &str) -> usize {
     haystack.match_indices(needle).count()
 }
 
+/// True when the chapter holds only a heading or a title page (front matter):
+/// no sentence worth reading. Used to spare the agent pointless reads.
+fn chapter_is_title_only(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).count() <= 80
+}
+
 fn format_book_listing(title: &str, chapters: &[input::Chapter]) -> String {
-    let names: Vec<String> = chapters .iter() .enumerate() .map(|(i, c)| format!("{}. {}", i + 1, c.title)) .collect();
+    let names: Vec<String> = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let chars = c.text.chars().count();
+            let flag = if chapter_is_title_only(&c.text) {
+                " — TITLE ONLY: skip"
+            } else {
+                ""
+            };
+            format!("{}. {} ({chars} chars{flag})", i + 1, c.title)
+        })
+        .collect();
     format!(
-        "'{title}' ({} chapters):\n{}",
+        "'{title}' ({} chapters):\n{}\nHint: read only chapters with real text. TITLE ONLY pieces are title pages, headings or front matter: skip them; start from the first chapter with real prose where the story begins, and ask the user when unsure.",
         chapters.len(),
-        names.join("\n") )
+        names.join("\n")
+    )
 }
 
 /// Same rule as the desktop app: intermediate chunk folders are deleted
@@ -3593,6 +3631,82 @@ mod tests {
             Some("Canto III")
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_draft_cast_without_voices_is_saved_and_validate_reports_them() {
+        let dir = std::env::temp_dir().join(format!("abg_cast_draft_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pm = PluginManager::new(dir.clone());
+        let out = tool_cast(
+            &pm,
+            &json!({
+                "action": "set",
+                "dir": dir.to_string_lossy(),
+                "default_speaker": "narrator",
+                "cast": [
+                    { "id": "narrator", "name": "Narratore" },
+                    { "id": "bilbo", "name": "Bilbo", "role": "Protagonista" }
+                ]
+            }),
+        )
+        .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        assert_eq!(reply["saved"], json!(true), "{reply}");
+        let back = direction::load_cast(&dir).expect("the draft cast must be on disk");
+        assert_eq!(back.cast.len(), 2);
+
+        // validate still names every character that cannot speak yet.
+        let checked = tool_cast(
+            &pm,
+            &json!({ "action": "validate", "dir": dir.to_string_lossy() }),
+        )
+        .unwrap();
+        let verdict: serde_json::Value = serde_json::from_str(&checked).unwrap();
+        assert_eq!(verdict["ok"], json!(false), "{verdict}");
+        let errors = verdict["errors"].to_string();
+        assert!(errors.contains("neither a voice nor a reference_audio"), "{errors}");
+
+        // A real error still blocks the write and says so.
+        let failed = tool_cast(
+            &pm,
+            &json!({
+                "action": "set",
+                "dir": dir.to_string_lossy(),
+                "cast": [
+                    { "id": "narrator", "name": "A" },
+                    { "id": "narrator", "name": "B" }
+                ]
+            }),
+        )
+        .unwrap();
+        let bad: serde_json::Value = serde_json::from_str(&failed).unwrap();
+        assert_eq!(bad["ok"], json!(false), "{bad}");
+        assert_eq!(bad["saved"], json!(false), "{bad}");
+        assert!(bad["note"].as_str().unwrap_or("").contains("NOTHING was written"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_chapter_listing_marks_lengths_and_title_only_pieces() {
+        let chapters = vec![
+            input::Chapter {
+                title: "Frontespizio".into(),
+                text: "Il Signore degli Anelli".into(),
+            },
+            input::Chapter {
+                title: "Capitolo 1".into(),
+                text: "Una festa a lungo attesa. ".repeat(30),
+            },
+        ];
+        assert!(chapter_is_title_only(&chapters[0].text));
+        assert!(!chapter_is_title_only(&chapters[1].text));
+        let listing = format_book_listing("Libro", &chapters);
+        assert!(listing.contains("Frontespizio") && listing.contains("TITLE ONLY"), "{listing}");
+        assert!(listing.contains("Capitolo 1") && listing.contains("chars"), "{listing}");
+        assert!(listing.contains("Hint:"), "{listing}");
     }
 
     #[test]

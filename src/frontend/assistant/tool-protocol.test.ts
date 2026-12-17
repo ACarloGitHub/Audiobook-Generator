@@ -102,4 +102,44 @@ describe("assistant tool protocol", () => {
         expect(capped.startsWith("x".repeat(20))).toBe(true);
         expect(capped).toContain("truncated");
     });
+
+    const V = String.fromCharCode(0xff5c);
+    const tok = (body: string): string => {
+        const closing = body.startsWith("/");
+        const name = closing ? body.slice(1) : body;
+        const [word, ...rest] = name.split(" ");
+        return "<" + (closing ? "/" : "") + V + "DSML" + V + " " + word + (rest.length ? " " + rest.join(" ") : "") + ">";
+    };
+
+    it("reads the model's native invoke form as a call and hides its tokens", () => {
+        const reply =
+            "Leggo il capitolo.\n" +
+            tok('invoke name="book"') +
+            tok('parameter name="input"') +
+            '{"action":"text","chapter":"Capitolo 1"}' +
+            tok("/parameter") +
+            tok("/invoke") +
+            tok("/calls");
+        const { calls, text } = parseToolCalls(reply);
+        expect(calls).toEqual([{ name: "book", args: { action: "text", chapter: "Capitolo 1" } }]);
+        expect(text).toBe("Leggo il capitolo.");
+    });
+
+    it("keeps both forms, in the order they appear", () => {
+        const reply =
+            '<tool name="cast">{"action":"show"}</tool>\n' +
+            tok('invoke name="book"') +
+            '{"action":"chapters"}' +
+            tok("/invoke") +
+            tok("/calls");
+        const { calls, text } = parseToolCalls(reply);
+        expect(calls.map((c) => c.name)).toEqual(["cast", "book"]);
+        expect(text).toBe("");
+    });
+
+    it("a lone native marker with no JSON is removed and produces no call", () => {
+        const { calls, text } = parseToolCalls(`Fatto.\n${tok("/calls")}`);
+        expect(calls).toEqual([]);
+        expect(text).toBe("Fatto.");
+    });
 });
