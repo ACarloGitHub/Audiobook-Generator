@@ -26,13 +26,14 @@ import {
   extractOpenAIStyleReasoning,
   extractOpenAICompatibleUsage,
   extractAnthropicThinking,
+  extractAnthropicText,
   extractAnthropicUsage,
+  thinkingRequestFields,
+  anthropicMaxTokens,
 } from "./remote-providers";
 import { isValidHttpUrl, fetchWithTimeout, withRetry } from "./fetch-retry";
 import type { ManualApiType } from "./manual-providers";
 
-/** Anthropic requires max_tokens; same value the built-in provider uses. */
-const ANTHROPIC_MAX_TOKENS = 4096;
 const ANTHROPIC_VERSION = "2023-06-01";
 
 export interface ManualProviderOptions {
@@ -157,14 +158,16 @@ export class ManualProvider implements AIProvider {
     const body: Record<string, unknown> = anthropic
       ? {
           model: this.model,
-          max_tokens: ANTHROPIC_MAX_TOKENS,
+          max_tokens: anthropicMaxTokens(context?.thinkingLevel),
           system: buildAnthropicSystemPrompt(context),
           messages: buildAnthropicMessages(prompt, context),
+          ...thinkingRequestFields(context?.thinkingLevel, "anthropic"),
         }
       : {
           model: this.model,
           messages: buildOpenAICompatibleMessages(prompt, context),
           stream: false,
+          ...thinkingRequestFields(context?.thinkingLevel, "openai"),
         };
 
     try {
@@ -191,7 +194,7 @@ export class ManualProvider implements AIProvider {
       }
 
       const content = anthropic
-        ? (data.content?.[0]?.text || "")
+        ? extractAnthropicText(data)
         : (data.choices?.[0]?.message?.content || "");
       const thinking = anthropic ? extractAnthropicThinking(data) : extractOpenAIStyleReasoning(data);
       const usage = anthropic ? extractAnthropicUsage(data) : extractOpenAICompatibleUsage(data);

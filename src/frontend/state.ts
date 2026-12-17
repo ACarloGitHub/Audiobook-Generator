@@ -219,9 +219,9 @@ export const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: "generate", label: "Generate" },
   { id: "recovery", label: "Error Recovery" },
   { id: "demo", label: "Demo & Test" },
+  { id: "assistant", label: "Assistant" },
   { id: "models", label: "Models" },
   { id: "agents", label: "AI Agents" },
-  { id: "assistant", label: "Assistant" },
   { id: "history", label: "History" },
   { id: "aurawrite", label: "AuraWrite" },
 ];

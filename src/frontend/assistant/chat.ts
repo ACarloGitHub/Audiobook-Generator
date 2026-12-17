@@ -29,6 +29,10 @@ export interface ChatEntry {
     content: string;
     toolName?: string;
     toolCalls?: ToolCall[];
+    /** Reasoning the model returned with its reply, shown in a collapsible block. */
+    thinking?: string;
+    /** True when a tool entry carries an error instead of a result. */
+    isError?: boolean;
 }
 
 const MAX_TOOL_ROUNDS = 10;
@@ -63,9 +67,8 @@ let cancelRequested = false;
 let activeProvider: AIProvider | null = null;
 let guideCache: string | null = null;
 let toolsCache: ToolDefinition[] | null = null;
-let charsFolded = false;
-let chatFolded = false;
 let statusMessage = "";
+let lastBookInfo: BookInfo | null = null;
 
 export function webSearchEnabled(): boolean {
     try {
@@ -129,11 +132,17 @@ function providerHistory(entries: ChatEntry[]): ChatMessage[] {
     for (const e of entries) {
         if (e.role === "user") out.push({ role: "user", content: e.content });
         else if (e.role === "assistant") {
-            out.push({ role: "assistant", content: rebuildReply(e.content, e.toolCalls ?? []) });
+            out.push({
+                role: "assistant",
+                content: rebuildReply(e.content, e.toolCalls ?? []),
+                ...(e.thinking ? { thinking: e.thinking } : {}),
+            });
         } else if (e.role === "tool") {
             out.push({
                 role: "user",
-                content: `[Tool result name="${e.toolName ?? ""}"]\n${e.content}\n[/Tool result]`,
+                content: e.isError
+                    ? `[Error with ${e.toolName ?? "tool"}: ${e.content}]`
+                    : `[Result from ${e.toolName ?? "tool"}: ${e.content}]`,
             });
         } else if (e.role === "notice") {
             out.push({ role: "user", content: `[Note from the app] ${e.content}` });
@@ -160,12 +169,12 @@ async function getTools(): Promise<ToolDefinition[]> {
 }
 
 /** Run one tool call: the app's own tools through abg-cli, plus web_query. */
-async function runTool(call: ToolCall): Promise<string> {
+async function runTool(call: ToolCall): Promise<{ text: string; isError: boolean }> {
     try {
         let result: string;
         if (call.name === "web_query") {
             if (!webSearchEnabled()) {
-                return "ERROR: internet search is switched off in the Assistant panel.";
+                return { text: "internet search is switched off in the Assistant panel.", isError: true };
             }
             const action = String(call.args.action ?? "search");
             if (action === "fetch") {
@@ -187,9 +196,9 @@ async function runTool(call: ToolCall): Promise<string> {
         if (call.name === "cast" || call.name === "book" || call.name === "voice") {
             if (state.bookDir) state.bookCast = await loadBookCast(state.bookDir);
         }
-        return capToolResult(String(result ?? ""));
+        return { text: capToolResult(String(result ?? "")), isError: false };
     } catch (e) {
-        return `ERROR: ${e instanceof Error ? e.message : String(e)}`;
+        return { text: e instanceof Error ? e.message : String(e), isError: true };
     }
 }
 
@@ -201,7 +210,8 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         render();
         return;
     }
-    const provider = buildProvider(loadProviderSettings());
+    const settings = loadProviderSettings();
+    const provider = buildProvider(settings);
     messages.push({ role: "user", content: trimmed });
     saveChat();
     if (!provider) {
@@ -224,13 +234,15 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         const guide = await getGuide();
         const tools = await getTools();
         const toolList = webSearchEnabled() ? [...tools, WEB_QUERY_TOOL] : [...tools];
-        const bookNote = state.bookDir
-            ? `\n\nBook folder (pass it as 'dir' to the cast tool and the other book tools): ${state.bookDir}`
-            : "";
-        const systemPrompt = `${guide}${bookNote}\n\n${buildToolInstructions(toolList)}`;
+        const systemPrompt = `${guide}\n\n${bookContext()}\n\n${buildToolInstructions(toolList)}`;
         let prompt = trimmed;
         for (let round = 0; round < MAX_TOOL_ROUNDS && !cancelRequested; round++) {
-            const response = await provider.stream(prompt, { systemPrompt, messageHistory: history });
+            const response = await provider.stream(prompt, {
+                systemPrompt,
+                messageHistory: history,
+                thinkingLevel: settings.thinking ?? "off",
+                preserveThinking: settings.preserveThinking !== false,
+            });
             if (cancelRequested) break;
             const raw = response.content ?? "";
             if (response.error && raw.trim() === "") {
@@ -238,13 +250,18 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
                 break;
             }
             const { calls, text } = parseToolCalls(raw);
+            const thinking = response.thinking?.trim() || undefined;
             if (calls.length === 0) {
-                messages.push({ role: "assistant", content: raw.trim() || "(empty reply)" });
+                messages.push({
+                    role: "assistant",
+                    content: text || raw.trim() || "(empty reply)",
+                    thinking,
+                });
                 break;
             }
-            messages.push({ role: "assistant", content: text, toolCalls: calls });
+            messages.push({ role: "assistant", content: text, toolCalls: calls, thinking });
             history.push({ role: "user", content: prompt });
-            history.push({ role: "assistant", content: raw });
+            history.push({ role: "assistant", content: raw, ...(thinking ? { thinking } : {}) });
             saveChat();
             render();
             const results: string[] = [];
@@ -252,15 +269,23 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
                 if (cancelRequested) break;
                 messages.push({ role: "tool", toolName: call.name, content: "…" });
                 render();
-                const result = await runTool(call);
+                const outcome = await runTool(call);
                 const last = messages[messages.length - 1];
-                if (last && last.role === "tool") last.content = result;
-                results.push(`[Tool result name="${call.name}"]\n${result}\n[/Tool result]`);
+                if (last && last.role === "tool") {
+                    last.content = outcome.text;
+                    last.isError = outcome.isError;
+                }
+                results.push(
+                    outcome.isError
+                        ? `[Error with ${call.name}: ${outcome.text}]`
+                        : `[Result from ${call.name}: ${outcome.text}]`,
+                );
                 saveChat();
                 render();
             }
-            prompt = results.join("\n\n");
-            if (!prompt) break;
+            const called = calls.map((c) => c.name).join(", ");
+            prompt = `You called the following tool(s): ${called}\n\nHere are the results:\n${results.join("\n")}\n\nBased on these results, answer the user's question in their language, briefly.`;
+            if (!results.length) break;
         }
         if (cancelRequested) {
             messages.push({ role: "notice", content: "Stopped." });
@@ -277,6 +302,23 @@ export async function sendMessage(text: string, render: () => void): Promise<voi
         saveChat();
         render();
     }
+}
+
+/** What the agent knows about the loaded book: titles, source file, output folder. */
+function bookContext(): string {
+    if (!lastBookInfo) {
+        return "No book is loaded in the app: ask the user to open one (Open ebook) before reading, casting or generating.";
+    }
+    const chapterNames = lastBookInfo.chapters
+        .slice(0, 12)
+        .map((c) => `"${c.title}"`)
+        .join(", ");
+    const more = lastBookInfo.chapters.length > 12 ? `, … (${lastBookInfo.chapters.length} total)` : "";
+    return [
+        `BOOK IN THE APP: "${lastBookInfo.title}" — ${lastBookInfo.chapters.length} chapter(s): ${chapterNames}${more}.`,
+        `Source ebook file (pass it as 'path' to book action=load): ${state.epubPath ?? "(not available)"}`,
+        `Book output folder (pass it as 'dir' to the cast tool): ${state.bookDir ?? "(not available)"}`,
+    ].join("\n");
 }
 
 export function stopReply(): void {
@@ -311,29 +353,35 @@ function messagesHtml(): string {
     return messages
         .map((m) => {
             if (m.role === "tool") {
-                const preview = m.content.length > 220 ? `${m.content.slice(0, 220)}…` : m.content;
-                return `<div class="chat-msg chat-tool"><span class="chat-tool-name">tool · ${escapeHtml(m.toolName ?? "")}</span><pre>${escapeHtml(preview)}</pre></div>`;
+                const clean = m.content.replace(/^\[INSTRUCTION:[^\]]*\]\s*/i, "").trim();
+                const firstLine = clean.split("\n")[0];
+                const summary = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine;
+                return `<details class="chat-msg chat-tool${m.isError ? " chat-tool-error" : ""}"${m.isError ? " open" : ""}>
+                  <summary><span class="chat-tool-name">tool · ${escapeHtml(m.toolName ?? "")}</span> ${escapeHtml(summary)}</summary>
+                  <pre>${escapeHtml(clean)}</pre>
+                </details>`;
             }
             if (m.role === "notice") {
                 return `<div class="chat-msg chat-notice">${escapeHtml(m.content)}</div>`;
             }
+            const thinking = m.thinking
+                ? `<details class="chat-thinking"><summary>Thinking</summary><pre>${escapeHtml(m.thinking)}</pre></details>`
+                : "";
             const calls = m.toolCalls?.length
                 ? `<div class="chat-calls">${m.toolCalls
                       .map((c) => `<span class="chat-call">→ ${escapeHtml(c.name)}</span>`)
                       .join("")}</div>`
                 : "";
-            return `<div class="chat-msg chat-${m.role}"><div class="chat-text">${escapeHtml(m.content)}</div>${calls}</div>`;
+            const body = m.content
+                ? `<div class="chat-text">${escapeHtml(m.content)}</div>`
+                : "";
+            return `<div class="chat-msg chat-${m.role}">${thinking}${body}${calls}</div>`;
         })
         .join("");
 }
 
+/** Characters pane content (the outer pane element is in renderAssistant). */
 export function renderCharactersPane(): string {
-    if (charsFolded) {
-        return `<aside class="assistant-pane assistant-pane-folded" title="Characters">
-          <button class="assistant-fold-btn" id="assistant-chars-expand" title="Show characters">›</button>
-          <span class="assistant-folded-label">Characters</span>
-        </aside>`;
-    }
     const cast = state.bookCast;
     const chars = cast && cast.exists ? cast.cast : [];
     const rows =
@@ -351,18 +399,13 @@ export function renderCharactersPane(): string {
     const total = cast?.coverage?.length ?? 0;
     const coverageHtml =
         total > 0 ? `<p class="field-help">Marks in ${covered} of ${total} chapters.</p>` : "";
-    return `<aside class="assistant-pane assistant-chat-pane">
-      <div class="assistant-pane-head">
+    return `<div class="assistant-pane-head">
         <h2>Characters</h2>
-        <span class="cast-banner-actions">
-          <button class="btn-secondary" id="assistant-scan-btn" ${state.bookDir ? "" : "disabled"} title="Read the book chapter by chapter and fill the character sheets">Scan book</button>
-          <button class="assistant-fold-btn" id="assistant-chars-fold" title="Fold the characters panel">‹</button>
-        </span>
+        <button class="btn-secondary" id="assistant-scan-btn" ${state.bookDir ? "" : "disabled"} title="Read the book chapter by chapter and fill the character sheets">Scan book</button>
       </div>
       ${readingHtml}
       ${coverageHtml}
-      <div class="char-list">${rows}</div>
-    </aside>`;
+      <div class="char-list">${rows}</div>`;
 }
 
 function engineShort(engine: string): string {
@@ -413,13 +456,9 @@ function contextUsageHtml(): string {
     )} of ${formatContextNumber(entry.context)} tokens (${Math.round(ratio * 100)}%)${warn}</p>`;
 }
 
-export function renderChatPane(bookInfo: BookInfo | null, preferencesHtml: string): string {
-    if (chatFolded) {
-        return `<section class="assistant-pane assistant-pane-folded" title="Chat">
-          <button class="assistant-fold-btn" id="assistant-chat-expand" title="Show the chat">‹</button>
-          <span class="assistant-folded-label">Chat</span>
-        </section>`;
-    }
+/** Chat pane content (the outer pane element is in renderAssistant). */
+export function renderChatPane(bookInfo: BookInfo | null): string {
+    lastBookInfo = bookInfo;
     syncNotices();
     const settings = loadProviderSettings();
     const localProvider = ["ollama", "lmstudio", "manual"].includes(settings.provider);
@@ -443,13 +482,11 @@ export function renderChatPane(bookInfo: BookInfo | null, preferencesHtml: strin
                   ? "Ask the local server to unload the model and free its memory"
                   : "The model runs remotely: there is no memory to free here"
           }">Release model memory</button>
-          <button class="btn-secondary" id="ai-prefs-gear" title="Preferences — model connection">⚙</button>
-          <button class="assistant-fold-btn" id="assistant-chat-fold" title="Fold the chat">›</button>
         </span>
       </div>
       <div class="assistant-book-row">
         <span class="field-help">${bookLine}</span>
-        <button class="btn-secondary" id="assistant-open-book-btn">Open audiobook…</button>
+        <button class="btn-secondary" id="assistant-open-book-btn">Open ebook…</button>
       </div>
       ${status}
       ${usage}
@@ -461,12 +498,91 @@ export function renderChatPane(bookInfo: BookInfo | null, preferencesHtml: strin
         <button class="btn-primary" id="chat-send-btn" ${busy || state.generationRunning ? "disabled" : ""}>Send</button>
         <button class="btn-secondary" id="chat-stop-btn" ${busy ? "" : "disabled"}>Stop</button>
       </div>
-      ${preferencesHtml}
     `;
+}
+
+const SPLIT_KEY = "abg-assistant-split";
+const SPLIT_DEFAULT = 0.38;
+const SPLIT_MIN = 0.2;
+const SPLIT_MAX = 0.8;
+
+/** Clamp the characters pane share of the width. */
+export function clampSplitRatio(ratio: number): number {
+    if (!Number.isFinite(ratio)) return SPLIT_DEFAULT;
+    return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, ratio));
+}
+
+function loadSplitRatio(): number {
+    try {
+        const raw = localStorage.getItem(SPLIT_KEY);
+        if (raw !== null) return clampSplitRatio(Number(raw));
+    } catch {
+        // storage unavailable: default
+    }
+    return SPLIT_DEFAULT;
+}
+
+function saveSplitRatio(ratio: number): void {
+    try {
+        localStorage.setItem(SPLIT_KEY, String(ratio));
+    } catch {
+        // ignored
+    }
+}
+
+function applySplitRatio(ratio: number): void {
+    const chars = document.getElementById("assistant-chars-pane");
+    const chat = document.getElementById("assistant-chat-pane");
+    if (chars) chars.style.flexGrow = String(ratio);
+    if (chat) chat.style.flexGrow = String(1 - ratio);
+}
+
+function attachDivider(render: () => void): void {
+    applySplitRatio(loadSplitRatio());
+    const divider = document.getElementById("assistant-divider");
+    const split = document.getElementById("assistant-split");
+    if (!divider || !split) return;
+    let dragging = false;
+    const setFromClientX = (clientX: number): number => {
+        const rect = split.getBoundingClientRect();
+        if (rect.width <= 0) return SPLIT_DEFAULT;
+        const ratio = clampSplitRatio((clientX - rect.left) / rect.width);
+        applySplitRatio(ratio);
+        return ratio;
+    };
+    divider.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        divider.setPointerCapture(e.pointerId);
+        divider.classList.add("assistant-divider-active");
+        e.preventDefault();
+    });
+    divider.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        setFromClientX(e.clientX);
+    });
+    const endDrag = (e: PointerEvent): void => {
+        if (!dragging) return;
+        dragging = false;
+        divider.classList.remove("assistant-divider-active");
+        const ratio = setFromClientX(e.clientX);
+        saveSplitRatio(ratio);
+        render();
+    };
+    divider.addEventListener("pointerup", endDrag);
+    divider.addEventListener("pointercancel", () => {
+        dragging = false;
+        divider.classList.remove("assistant-divider-active");
+    });
+    divider.addEventListener("dblclick", () => {
+        applySplitRatio(SPLIT_DEFAULT);
+        saveSplitRatio(SPLIT_DEFAULT);
+        render();
+    });
 }
 
 export function attachChatListeners(render: () => void): void {
     void ensureChatLoaded(render);
+    attachDivider(render);
 
     const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
     const sendBtn = document.getElementById("chat-send-btn");
@@ -531,17 +647,6 @@ export function attachChatListeners(render: () => void): void {
         });
     }
 
-    const gear = document.getElementById("ai-prefs-gear");
-    if (gear) {
-        gear.addEventListener("click", () => {
-            const details = document.getElementById("ai-prefs-details") as HTMLDetailsElement | null;
-            if (details) {
-                details.open = !details.open;
-                details.scrollIntoView({ block: "nearest" });
-            }
-        });
-    }
-
     for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-cast-edit]"))) {
         btn.addEventListener("click", () => {
             state.pendingCastEdit = btn.dataset.castEdit ?? null;
@@ -549,15 +654,6 @@ export function attachChatListeners(render: () => void): void {
             render();
         });
     }
-
-    const charsFold = document.getElementById("assistant-chars-fold");
-    if (charsFold) charsFold.addEventListener("click", () => { charsFolded = true; render(); });
-    const charsExpand = document.getElementById("assistant-chars-expand");
-    if (charsExpand) charsExpand.addEventListener("click", () => { charsFolded = false; render(); });
-    const chatFold = document.getElementById("assistant-chat-fold");
-    if (chatFold) chatFold.addEventListener("click", () => { chatFolded = true; render(); });
-    const chatExpand = document.getElementById("assistant-chat-expand");
-    if (chatExpand) chatExpand.addEventListener("click", () => { chatFolded = false; render(); });
 
     const log = document.getElementById("chat-log");
     if (log) log.scrollTop = log.scrollHeight;

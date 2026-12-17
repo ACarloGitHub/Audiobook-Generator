@@ -38,3 +38,23 @@ describe("message building", () => {
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
   });
 });
+
+describe("preserve thinking", () => {
+  it("passes the previous reasoning back as reasoning_content only when the switch is on", () => {
+    const context = {
+      systemPrompt: "Guide",
+      preserveThinking: true,
+      messageHistory: [
+        { role: "user" as const, content: "Hi" },
+        { role: "assistant" as const, content: "Hello", thinking: "I should greet." },
+      ],
+    };
+    const kept = buildOpenAICompatibleMessages("Next", context);
+    const assistant = kept.find((m) => m.role === "assistant");
+    expect(assistant?.reasoning_content).toBe("I should greet.");
+
+    const dropped = buildOpenAICompatibleMessages("Next", { ...context, preserveThinking: false });
+    const assistantDropped = dropped.find((m) => m.role === "assistant");
+    expect(assistantDropped?.reasoning_content).toBeUndefined();
+  });
+});

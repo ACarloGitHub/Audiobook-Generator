@@ -13,15 +13,32 @@ export interface AIProvider {
   stop(): void;
 }
 
+/** How hard the model should think before answering. "off" sends no thinking request. */
+export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
+
+export const THINKING_LEVELS: { id: ThinkingLevel; label: string }[] = [
+  { id: "off", label: "Off (no thinking request)" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "max", label: "Max" },
+];
+
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
+  /** Reasoning the model returned with this assistant turn. */
+  thinking?: string;
 }
 
 export interface AIContext {
   /** The instructions handed to the model before the conversation (one text). */
   systemPrompt?: string;
   messageHistory?: ChatMessage[];
+  /** Thinking level chosen in Preferences (provider-mapped). */
+  thinkingLevel?: ThinkingLevel;
+  /** Pass the previous turns' reasoning back with the history. */
+  preserveThinking?: boolean;
 }
 
 export interface AIResponse {

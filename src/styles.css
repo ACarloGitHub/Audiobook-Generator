@@ -739,3 +739,57 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .char-configure {
   flex: 0 0 auto;
 }
+
+/* Assistant panel: draggable divider, thinking block, tool cards */
+.assistant-chars-pane {
+  min-width: 220px;
+}
+.assistant-chat-pane {
+  min-width: 280px;
+}
+.assistant-divider {
+  flex: 0 0 8px;
+  align-self: stretch;
+  cursor: col-resize;
+  border-radius: 4px;
+  background: linear-gradient(to right, transparent 3px, var(--border) 3px, var(--border) 5px, transparent 5px);
+  touch-action: none;
+}
+.assistant-divider:hover,
+.assistant-divider-active {
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+}
+.assistant-preferences {
+  margin-top: 14px;
+}
+.chat-thinking {
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.chat-thinking summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 0.82em;
+}
+.chat-thinking pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 6px 0 2px;
+  font-size: 0.88em;
+  color: var(--text-dim);
+}
+.chat-tool summary {
+  cursor: pointer;
+}
+.chat-tool pre {
+  margin-top: 6px;
+}
+.chat-tool-error {
+  border-color: var(--danger);
+}
+.chat-tool-error .chat-tool-name {
+  color: var(--danger);
+}

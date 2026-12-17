@@ -2,20 +2,35 @@ import { describe, expect, it } from "vitest";
 import {
     buildToolInstructions,
     capToolResult,
+    cleanReplyText,
     parseToolCalls,
     rebuildReply,
 } from "./tool-protocol";
 
+// The model's own special-token closers, written without a literal closing
+// sequence: this is what leaked in the first real failure.
+const CLOSE = "<" + "/";
+const DSML = (word: string) => `${CLOSE}｜DSML｜ ${word}>`;
+
 describe("assistant tool protocol", () => {
-    it("lists every tool with its schema in the instructions", () => {
+    it("writes tools in the compact form: description and parameter names, not the schema", () => {
         const text = buildToolInstructions([
-            { name: "cast", description: "Who speaks", inputSchema: { type: "object", properties: { action: { type: "string" } } } },
-            { name: "book", description: "Read the book", inputSchema: { type: "object" } },
+            {
+                name: "cast",
+                description: "Who speaks, and how.",
+                inputSchema: {
+                    type: "object",
+                    description: "this prose must not be dumped into the prompt",
+                    properties: { action: { type: "string" }, dir: { type: "string" }, marks: { type: "array" } },
+                },
+            },
+            { name: "book", description: "Read the book.", inputSchema: { type: "object", properties: { action: {} } } },
         ]);
-        expect(text).toContain("<tool name=\"NAME\">");
-        expect(text).toContain("- cast: Who speaks");
-        expect(text).toContain("\"action\":{\"type\":\"string\"}");
-        expect(text).toContain("- book: Read the book");
+        expect(text).toContain("- cast: Who speaks, and how. Params: action, dir, marks");
+        expect(text).toContain("- book: Read the book. Params: action");
+        expect(text).not.toContain("this prose must not be dumped");
+        expect(text).toContain("=== PATTERNS");
+        expect(text).toContain('{"action": "sheet"');
         expect(buildToolInstructions([])).toBe("");
     });
 
@@ -26,6 +41,24 @@ describe("assistant tool protocol", () => {
         expect(text).toBe("Let me look.");
     });
 
+    it("finds the call even when the closing tag is replaced by leaked special tokens", () => {
+        const reply =
+            '<tool name="book">{"action":"load","path":"W:\\\\Documenti\\\\book.epub"}' +
+            DSML("parameter") +
+            DSML("invoke") +
+            DSML("calls");
+        const { calls, text } = parseToolCalls(reply);
+        expect(calls).toEqual([{ name: "book", args: { action: "load", path: "W:\\Documenti\\book.epub" } }]);
+        expect(text).toBe("");
+    });
+
+    it("removes the call from the visible text when the closing tag is missing entirely", () => {
+        const reply = 'Loading the book.\n<tool name="book">{"action":"load","path":"a b.epub"}';
+        const { calls, text } = parseToolCalls(reply);
+        expect(calls.length).toBe(1);
+        expect(text).toBe("Loading the book.");
+    });
+
     it("finds several calls and reports broken JSON instead of dropping it", () => {
         const reply =
             '<tool name="cast">{"action":"show"}</tool>\n<tool name="book">{"action": }</tool>';
@@ -33,13 +66,29 @@ describe("assistant tool protocol", () => {
         expect(calls.length).toBe(2);
         expect(calls[0]).toEqual({ name: "cast", args: { action: "show" } });
         expect(calls[1].name).toBe("book");
-        expect(String(calls[1].args.__parse_error)).toContain("\"action\":");
+        expect(String(calls[1].args.__parse_error)).toContain('"action":');
+    });
+
+    it("reads braces inside strings without losing the end of the object", () => {
+        const reply = '<tool name="cast">{"action":"add","marks":[{"quote":"a } brace"}]}</tool>';
+        const { calls } = parseToolCalls(reply);
+        expect(calls.length).toBe(1);
+        expect((calls[0].args.marks as Array<{ quote: string }>)[0].quote).toBe("a } brace");
     });
 
     it("a plain reply has no tool calls", () => {
         const { calls, text } = parseToolCalls("Just prose, no tools.");
         expect(calls).toEqual([]);
         expect(text).toBe("Just prose, no tools.");
+    });
+
+    it("cleans stray closing tags and special tokens from visible text", () => {
+        const dirty = `Done ${DSML("calls")} and leftover ` + CLOSE + "tool> here";
+        const clean = cleanReplyText(dirty);
+        expect(clean).toContain("Done");
+        expect(clean).toContain("here");
+        expect(clean).not.toContain("DSML");
+        expect(clean).not.toContain("tool>");
     });
 
     it("rebuilds the history reply with its tool blocks", () => {

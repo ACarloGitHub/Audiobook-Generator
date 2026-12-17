@@ -57,9 +57,22 @@ describe("settings storage", () => {
   it("round-trips provider, model and address and never stores a key", () => {
     saveProviderSettings({ provider: "manual", model: "m1", baseUrl: "http://127.0.0.1:8080/v1" });
     const loaded = loadProviderSettings();
-    expect(loaded).toEqual({ provider: "manual", model: "m1", baseUrl: "http://127.0.0.1:8080/v1" });
+    expect(loaded).toEqual({
+      provider: "manual",
+      model: "m1",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      thinking: "off",
+      preserveThinking: true,
+    });
     const raw = localStorage.getItem("abg-ai-preferences") || "";
     expect(raw).not.toMatch(/api[-_ ]?key/i);
+  });
+
+  it("round-trips the thinking level and the preserve switch", () => {
+    saveProviderSettings({ provider: "ollama", model: "m", baseUrl: "", thinking: "high", preserveThinking: false });
+    const loaded = loadProviderSettings();
+    expect(loaded.thinking).toBe("high");
+    expect(loaded.preserveThinking).toBe(false);
   });
 
   it("folds a manual profile and sanitises what is read", () => {

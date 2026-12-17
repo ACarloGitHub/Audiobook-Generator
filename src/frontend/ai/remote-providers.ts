@@ -3,7 +3,7 @@
  * the AuraWrite editor prompt and attachments are gone; the instructions come
  * from `context.systemPrompt` (one text, default in providers.ts).
  */
-import type { AIProvider, AIContext, AIResponse } from "./providers";
+import type { AIProvider, AIContext, AIResponse, ThinkingLevel } from "./providers";
 import { DEFAULT_SYSTEM_PROMPT } from "./providers";
 import { withRetry, isValidHttpUrl, fetchWithTimeout } from "./fetch-retry";
 
@@ -47,6 +47,53 @@ export function extractAnthropicUsage(data: unknown): { inputTokens: number; out
   return { inputTokens: input, outputTokens: output };
 }
 
+const ANTHROPIC_THINKING_BUDGETS: Record<Exclude<ThinkingLevel, "off">, number> = {
+  low: 1024,
+  medium: 4096,
+  high: 8192,
+  max: 16000,
+};
+
+/**
+ * Request fields for the thinking level, in the dialect's own names (checked
+ * against the provider docs): OpenAI-compatible reasoning_effort; DeepSeek
+ * thinking {type} plus reasoning_effort; Anthropic thinking {type, budget_tokens}.
+ * "off" sends nothing, except DeepSeek where thinking is on by default.
+ */
+export function thinkingRequestFields(
+  level: ThinkingLevel | undefined,
+  dialect: "openai" | "deepseek" | "anthropic",
+): Record<string, unknown> {
+  if (!level || level === "off") {
+    return dialect === "deepseek" ? { thinking: { type: "disabled" } } : {};
+  }
+  if (dialect === "anthropic") {
+    return { thinking: { type: "enabled", budget_tokens: ANTHROPIC_THINKING_BUDGETS[level] } };
+  }
+  if (dialect === "deepseek") {
+    const effort = level === "low" ? "low" : level === "max" ? "max" : "high";
+    return { thinking: { type: "enabled" }, reasoning_effort: effort };
+  }
+  const effort = level === "max" ? "high" : level;
+  return { reasoning_effort: effort };
+}
+
+/** Anthropic needs max_tokens above the thinking budget. */
+export function anthropicMaxTokens(level: ThinkingLevel | undefined): number {
+  if (!level || level === "off") return 4096;
+  return ANTHROPIC_THINKING_BUDGETS[level] + 4096;
+}
+
+/** Anthropic answers with blocks: collect the text ones (thinking is separate). */
+export function extractAnthropicText(data: unknown): string {
+  const blocks = (data as { content?: Array<{ type?: string; text?: string }> })?.content;
+  if (!Array.isArray(blocks)) return "";
+  return blocks
+    .filter((b) => b && typeof b === "object" && b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text as string)
+    .join("");
+}
+
 /** The instructions every model receives, in one place for every dialect. */
 export function buildSystemPrompt(context?: AIContext): string {
   const custom = context?.systemPrompt?.trim();
@@ -56,14 +103,23 @@ export function buildSystemPrompt(context?: AIContext): string {
 export function buildOpenAICompatibleMessages(
   prompt: string,
   context?: AIContext,
-): Array<{ role: string; content: string }> {
-  const messages: Array<{ role: string; content: string }> = [
+): Array<{ role: string; content: string; reasoning_content?: string }> {
+  const messages: Array<{ role: string; content: string; reasoning_content?: string }> = [
     { role: "system", content: buildSystemPrompt(context) },
   ];
 
   if (context?.messageHistory && context.messageHistory.length > 0) {
     for (const msg of context.messageHistory) {
-      messages.push({ role: msg.role, content: msg.content });
+      const entry: { role: string; content: string; reasoning_content?: string } = {
+        role: msg.role,
+        content: msg.content,
+      };
+      // DeepSeek (and compatible servers) read the previous reasoning back
+      // under reasoning_content when preserve thinking is on.
+      if (msg.role === "assistant" && context.preserveThinking && msg.thinking) {
+        entry.reasoning_content = msg.thinking;
+      }
+      messages.push(entry);
     }
   }
 
@@ -121,6 +177,7 @@ export class OpenAIProvider implements AIProvider {
             model: this.model,
             messages: buildOpenAICompatibleMessages(prompt, context),
             stream: false,
+            ...thinkingRequestFields(context?.thinkingLevel, "openai"),
           }),
           signal,
         }),
@@ -213,9 +270,10 @@ export class AnthropicProvider implements AIProvider {
           },
           body: JSON.stringify({
             model: this.model,
-            max_tokens: 4096,
+            max_tokens: anthropicMaxTokens(context?.thinkingLevel),
             system: buildAnthropicSystemPrompt(context),
             messages: buildAnthropicMessages(prompt, context),
+            ...thinkingRequestFields(context?.thinkingLevel, "anthropic"),
           }),
           signal,
         }),
@@ -232,7 +290,7 @@ export class AnthropicProvider implements AIProvider {
       }
 
       const data = await response.json();
-      const content = data.content?.[0]?.text || "";
+      const content = extractAnthropicText(data);
       const thinking = extractAnthropicThinking(data);
       const usage = extractAnthropicUsage(data);
 
@@ -323,6 +381,7 @@ export class DeepSeekProvider implements AIProvider {
             model: this.model,
             messages: buildOpenAICompatibleMessages(prompt, context),
             stream: false,
+            ...thinkingRequestFields(context?.thinkingLevel, "deepseek"),
           }),
           signal,
         }),
@@ -395,6 +454,7 @@ export class OpenRouterProvider implements AIProvider {
             model: this.model,
             messages: buildOpenAICompatibleMessages(prompt, context),
             stream: false,
+            ...thinkingRequestFields(context?.thinkingLevel, "openai"),
           }),
           signal,
         }),
@@ -465,6 +525,7 @@ export class LMStudioProvider implements AIProvider {
         messages: buildOpenAICompatibleMessages(prompt, context),
         stream: false,
         model: this.model || "local-model",
+        ...thinkingRequestFields(context?.thinkingLevel, "openai"),
       };
 
       const response = await withRetry(
@@ -562,6 +623,7 @@ export class MiniMaxProvider implements AIProvider {
         messages: buildOpenAICompatibleMessages(prompt, context),
         stream: false,
         model: this.model,
+        ...thinkingRequestFields(context?.thinkingLevel, "openai"),
       };
 
       const response = await withRetry(
@@ -655,6 +717,7 @@ export class ZAIProvider implements AIProvider {
         messages: buildOpenAICompatibleMessages(prompt, context),
         stream: false,
         model: this.model,
+        ...thinkingRequestFields(context?.thinkingLevel, "openai"),
       };
 
       const response = await withRetry(

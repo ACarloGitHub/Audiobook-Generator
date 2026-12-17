@@ -15,8 +15,10 @@ import {
   PROVIDER_DEFAULT_MODELS,
   PROVIDER_LABELS,
   PROVIDER_ORDER,
+  THINKING_LEVELS,
   getProviderBaseUrl,
   type ProviderId,
+  type ThinkingLevel,
 } from "./ai/providers";
 import {
   deleteApiKey,
@@ -105,9 +107,15 @@ function renderPreferencesCard(): string {
     .map((p) => `<option value="${escapeHtml(p.name)}"></option>`)
     .join("");
 
+  const thinkingOptions = THINKING_LEVELS.map(
+    (t) =>
+      `<option value="${escapeHtml(t.id)}"${settings.thinking === t.id ? " selected" : ""}>${escapeHtml(t.label)}</option>`,
+  ).join("");
+  const preserveThinking = settings.preserveThinking !== false;
+
   return `
-    <details class="card" id="ai-prefs-details"${view.prefsOpen ? " open" : ""}>
-      <summary style="cursor: pointer; font-weight: 600">Preferences — model connection</summary>
+    <div class="card" id="ai-prefs-section">
+      <h2>Preferences — model connection</h2>
       <p class="field-help">
         Connect an AI model for the Assistant. Use a cloud provider with an API key, or a local
         server (Ollama, LM Studio, or any OpenAI-compatible server) by address and port.
@@ -161,16 +169,34 @@ function renderPreferencesCard(): string {
         <p class="field-help" id="ai-context"></p>
       </div>
 
-    </details>
+      <div class="field-row">
+        <label class="field-label" for="ai-thinking-level">Thinking</label>
+        <select class="select" id="ai-thinking-level">${thinkingOptions}</select>
+        <p class="field-help">How hard the model should think before answering, in each provider's own terms (reasoning_effort; Anthropic budget; Ollama think). Off sends no thinking request.</p>
+      </div>
+      <div class="field-row">
+        <label class="checkbox-row">
+          <input type="checkbox" id="ai-preserve-thinking"${preserveThinking ? " checked" : ""} />
+          <span>Preserve thinking between turns</span>
+        </label>
+        <p class="field-help">Pass the previous turns' reasoning back with the history (DeepSeek reasoning_content, Ollama history text).</p>
+      </div>
+    </div>
   `;
 }
 
 export function renderAssistant(bookInfo: BookInfo | null): string {
-  return `<div class="assistant-split">
-    ${renderCharactersPane()}
-    <section class="assistant-pane assistant-chat-pane">
-      ${renderChatPane(bookInfo, renderPreferencesCard())}
+  return `<div class="assistant-split" id="assistant-split">
+    <aside class="assistant-pane assistant-chars-pane" id="assistant-chars-pane">
+      ${renderCharactersPane()}
+    </aside>
+    <div class="assistant-divider" id="assistant-divider" title="Drag to resize — double-click to reset"></div>
+    <section class="assistant-pane assistant-chat-pane" id="assistant-chat-pane">
+      ${renderChatPane(bookInfo)}
     </section>
+  </div>
+  <div class="assistant-preferences" id="assistant-preferences">
+    ${renderPreferencesCard()}
   </div>`;
 }
 
@@ -203,11 +229,17 @@ export function attachAssistantListeners(render: () => void): void {
     view.prefsOpen = detailsEl.open;
   });
 
+  const thinkingEl = document.getElementById("ai-thinking-level") as HTMLSelectElement | null;
+  const preserveEl = document.getElementById("ai-preserve-thinking") as HTMLInputElement | null;
+
   function currentSettings() {
+    const saved = loadProviderSettings();
     return {
       provider: currentProvider(),
       model: modelEl!.value.trim(),
       baseUrl: baseUrlEl!.value.trim(),
+      thinking: (thinkingEl?.value as ThinkingLevel | undefined) ?? saved.thinking ?? "off",
+      preserveThinking: preserveEl ? preserveEl.checked : saved.preserveThinking !== false,
     };
   }
 
@@ -388,6 +420,13 @@ export function attachAssistantListeners(render: () => void): void {
     paintKeyStatus();
     persist();
     void refreshContext();
+  });
+
+  thinkingEl?.addEventListener("change", () => {
+    persist();
+  });
+  preserveEl?.addEventListener("change", () => {
+    persist();
   });
 
   baseUrlEl.addEventListener("change", () => {

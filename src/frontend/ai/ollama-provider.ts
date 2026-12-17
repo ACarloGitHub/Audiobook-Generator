@@ -2,7 +2,7 @@
  * Ollama local provider (ported from AuraWrite, simplified to the local mode:
  * a manual profile covers any remote OpenAI-compatible service).
  */
-import type { AIProvider, AIContext, AIResponse } from "./providers";
+import type { AIProvider, AIContext, AIResponse, ThinkingLevel } from "./providers";
 import { buildSystemPrompt } from "./remote-providers";
 import { withRetry, isValidHttpUrl, fetchWithTimeout } from "./fetch-retry";
 
@@ -15,6 +15,13 @@ function extractOllamaUsage(data: unknown): { inputTokens: number; outputTokens:
 }
 
 const OLLAMA_BASE_URL = "http://localhost:11434";
+
+/** Ollama's think field: false/true or a level string for models that take one. */
+export function ollamaThinkField(level: ThinkingLevel | undefined): { think?: string } {
+  if (!level || level === "off") return {};
+  if (level === "high" || level === "max") return { think: "high" };
+  return { think: level };
+}
 
 export class OllamaProvider implements AIProvider {
   name = "ollama";
@@ -55,6 +62,7 @@ export class OllamaProvider implements AIProvider {
         model: this.model,
         prompt: this.buildPrompt(prompt, context),
         stream: false,
+        ...ollamaThinkField(context?.thinkingLevel),
       };
 
       const response = await withRetry(
@@ -122,6 +130,9 @@ export class OllamaProvider implements AIProvider {
         if (msg.role === "user") {
           fullPrompt += `User: ${msg.content}\n`;
         } else if (msg.role === "assistant") {
+          if (context.preserveThinking && msg.thinking) {
+            fullPrompt += `[Previous reasoning]\n${msg.thinking}\n`;
+          }
           fullPrompt += `Assistant: ${msg.content}\n`;
         }
       }

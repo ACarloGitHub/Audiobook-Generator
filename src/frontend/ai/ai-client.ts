@@ -12,6 +12,7 @@ import {
   type AIProvider,
   type AIResponse,
   type ProviderId,
+  type ThinkingLevel,
 } from "./providers";
 import {
   AnthropicProvider,
@@ -38,6 +39,16 @@ export interface ProviderSettings {
   provider: ProviderId;
   model: string;
   baseUrl: string;
+  /** Thinking level chosen in Preferences; "off" sends no thinking request. */
+  thinking?: ThinkingLevel;
+  /** Pass the previous turns' reasoning back with the history. */
+  preserveThinking?: boolean;
+}
+
+function storedThinking(value: unknown): ThinkingLevel {
+  return value === "low" || value === "medium" || value === "high" || value === "max"
+    ? value
+    : "off";
 }
 
 function readStored(): Record<string, unknown> {
@@ -71,6 +82,8 @@ export function loadProviderSettings(): ProviderSettings {
     provider,
     model: typeof stored.aiModel === "string" ? stored.aiModel : PROVIDER_DEFAULT_MODELS[provider] || "",
     baseUrl: typeof stored.aiBaseUrl === "string" ? stored.aiBaseUrl : "",
+    thinking: storedThinking(stored.aiThinking),
+    preserveThinking: stored.aiPreserveThinking !== false,
   };
 }
 
@@ -79,6 +92,8 @@ export function saveProviderSettings(settings: ProviderSettings): void {
     aiProvider: settings.provider,
     aiModel: settings.model,
     aiBaseUrl: settings.baseUrl,
+    ...(settings.thinking !== undefined ? { aiThinking: settings.thinking } : {}),
+    ...(settings.preserveThinking !== undefined ? { aiPreserveThinking: settings.preserveThinking } : {}),
   });
 }
 

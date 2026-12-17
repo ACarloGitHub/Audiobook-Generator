@@ -536,7 +536,14 @@ fn run_cli_blocking(args: &[String]) -> Result<String, String> {
         .map_err(|e| format!("abg-cli failed: {e}"))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+        // abg-cli prints its startup log lines to stderr (PluginManager
+        // registrations and the like): the real error is the line that does
+        // not start with a bracketed log prefix, usually the last one.
+        let lines: Vec<&str> = err
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !is_cli_log_line(l))
+            .collect();
         let tail = lines
             .iter()
             .rev()
@@ -552,6 +559,22 @@ fn run_cli_blocking(args: &[String]) -> Result<String, String> {
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// True for the log lines abg-cli writes to stderr before doing its work.
+fn is_cli_log_line(line: &str) -> bool {
+    let markers = [
+        "[PluginManager]",
+        "[commands]",
+        "[setup]",
+        "[abg-cli]",
+        "INFO ",
+        "WARN ",
+        "ERROR ",
+        "DEBUG ",
+        "TRACE ",
+    ];
+    markers.iter().any(|m| line.starts_with(m))
 }
 
 /// The agent guide: the one text the MCP server also hands an agent.
@@ -2120,5 +2143,22 @@ mod tests {
         let _ = std::fs::remove_file(&reg);
         let _ = std::fs::remove_dir_all(&failing);
         let _ = std::fs::remove_dir_all(&finished);
+    }
+}
+#[cfg(test)]
+mod cli_error_tests {
+    use super::is_cli_log_line;
+
+    #[test]
+    fn cli_log_lines_are_not_mistaken_for_the_error() {
+        for log in [
+            "[PluginManager] registering Audio8-TTS-Realistic Q8_0 (model files present)",
+            "[commands] creating qwen plugin on-the-fly for X",
+            "INFO starting abg-cli",
+        ] {
+            assert!(is_cli_log_line(log), "{log} is a log line");
+        }
+        assert!(!is_cli_log_line("Error: missing 'path'"));
+        assert!(!is_cli_log_line("cannot read the book: file not found"));
     }
 }
