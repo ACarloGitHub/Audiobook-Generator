@@ -10,7 +10,6 @@ use tracing::{info, warn};
 
 use crate::base_plugin::{BaseTTSPlugin, EngineHandle, SynthesizeRequest};
 use crate::chunker;
-use crate::merger;
 use crate::recovery;
 
 const OUTE_SERVER_PORT: u16 = 8765;
@@ -569,6 +568,145 @@ fn apply_fade_in_place(samples: &mut Vec<f32>, is_first: bool, is_last: bool) {
     }
 }
 
+/// One OuteTTS book run: preflight, profile names and seed; the shared loop
+/// carries the chapters, recovery, rate guard, levelling and merge.
+struct OuteBook<'a> {
+    plugin: &'a OuteTTSPlugin,
+    installed_profiles: Vec<String>,
+    warned_speakers: Vec<String>,
+}
+
+impl<'a> crate::book_loop::BookEngine for OuteBook<'a> {
+    fn engine_id(&self) -> &str {
+        &self.plugin.variant_name
+    }
+
+    fn prepare(
+        &mut self,
+        _spec: &crate::book_loop::BookSpec<'_>,
+        extra: &mut std::collections::HashMap<String, String>,
+        progress: &mut crate::book_loop::Progress,
+    ) -> Result<()> {
+        // One seed per book: OuteTTS changes prosody between generations, and a
+        // random seed per chunk makes the narration drift from chunk to chunk.
+        let seed_missing = extra .get("seed") .map(|s| s.trim().is_empty() || s.trim() == "-1") .unwrap_or(true);
+        if seed_missing {
+            let nanos = std::time::SystemTime::now() .duration_since(std::time::UNIX_EPOCH) .map(|d| d.as_nanos() as u64) .unwrap_or(42);
+            let seed = (nanos ^ (nanos >> 32)) % 9_999_999 + 1;
+            extra.insert("seed".to_string(), seed.to_string());
+            crate::book_loop::say(progress, &format!("Auto seed for this book: {seed}"));
+        }
+        self.plugin.ensure_server_running()?;
+        Ok(())
+    }
+
+    fn recovery_meta(
+        &self,
+        _spec: &crate::book_loop::BookSpec<'_>,
+        extra: &std::collections::HashMap<String, String>,
+    ) -> recovery::RecoveryMeta {
+        recovery::RecoveryMeta {
+            engine_id: Some(self.plugin.variant_name.clone()),
+            reference_audio: None,
+            voice: None,
+            language: None,
+            extra: extra.clone(),
+            generated_at: Some(recovery::now_stamp()),
+            chunker_version: recovery::CURRENT_CHUNKER_VERSION,
+        }
+    }
+
+    fn plan_chapter(
+        &mut self,
+        chapter: &crate::input::Chapter,
+        cast: Option<&crate::direction::Plan>,
+        max_words: usize,
+        max_chars: usize,
+        language: Option<&str>,
+        _progress: &mut crate::book_loop::Progress,
+    ) -> Result<Vec<crate::book_loop::WorkPiece>> {
+        let mut work = Vec::new();
+        match cast {
+            Some(p) => {
+                for segment in crate::book_loop::cast_segments(&chapter.text, p, &chapter.title) {
+                    let profile = p.speaker(&segment.speaker).and_then(|s| s.voice.clone());
+                    for piece in chunker::chunk_text(&segment.text, max_words, max_chars, language) {
+                        work.push(crate::book_loop::WorkPiece {
+                            text: piece,
+                            speaker: Some(segment.speaker.clone()),
+                            payload: profile.clone(),
+                            direction: None,
+                        });
+                    }
+                }
+            }
+            None => {
+                for text in crate::book_loop::plain_chunks(&chapter.text, max_words, max_chars, language) {
+                    work.push(crate::book_loop::WorkPiece {
+                        text,
+                        speaker: None,
+                        payload: None,
+                        direction: None,
+                    });
+                }
+            }
+        }
+        Ok(work)
+    }
+
+    fn build_request(
+        &mut self,
+        piece: &crate::book_loop::WorkPiece,
+        wav_path: &Path,
+        ctx: &crate::book_loop::PieceCtx<'_>,
+        progress: &mut crate::book_loop::Progress,
+    ) -> Result<SynthesizeRequest> {
+        // Voice for this piece: the character's speaker profile. A profile path
+        // set for the whole session is cleared, otherwise it would win over
+        // every character in the cast.
+        let mut chunk_extra = ctx.extra.clone();
+        if let (Some(_), Some(id), Some(name)) = (ctx.cast, piece.speaker.as_ref(), piece.payload.as_ref()) {
+            chunk_extra.insert("speaker".into(), name.clone());
+            chunk_extra.remove("speaker_json");
+            if !self.installed_profiles.iter().any(|p| p == name)
+                && !self.warned_speakers.iter().any(|s| s == id)
+            {
+                self.warned_speakers.push(id.clone());
+                let list = if self.installed_profiles.is_empty() {
+                    "none is installed".to_string()
+                } else {
+                    self.installed_profiles.join(", ")
+                };
+                crate::book_loop::say(
+                    progress,
+                    &format!(
+                        "WARN: '{id}' asks for the profile '{name}', which is not on disk ({list}): the default profile is used" ),
+                );
+            }
+        }
+        Ok(SynthesizeRequest {
+            text: piece.text.clone(),
+            output_path: wav_path.to_string_lossy().to_string(),
+            reference_audio: None,
+            language: None,
+            voice: None,
+            extra: chunk_extra,
+        })
+    }
+
+    fn synthesize(&mut self, request: &SynthesizeRequest) -> Result<()> {
+        self.plugin.synthesize_chunk_internal(
+            &request.text,
+            Path::new(&request.output_path),
+            &request.extra,
+        )
+    }
+
+    fn finish(&mut self) {
+        self.plugin.stop_server();
+    }
+}
+
 pub fn synthesize_book(
     plugin: &OuteTTSPlugin,
     epub_path: &Path,
@@ -581,283 +719,32 @@ pub fn synthesize_book(
     language: Option<&str>,
     only: Option<&[String]>,
     extra: &std::collections::HashMap<String, String>,
-    mut progress: Option<Box<dyn FnMut(&str) + Send>>,
+    progress: Option<Box<dyn FnMut(&str) + Send>>,
 ) -> Result<usize> {
-    if let Some(cb) = progress.as_deref_mut() {
-        cb("Reading EPUB...");
-    }
-    if ffmpeg.is_none() {
-        if let Some(cb) = progress.as_deref_mut() {
-            cb("ffmpeg not found — chapters will be saved as WAV with the fallback merger.");
-        }
-    }
-    let chapters = crate::input::extract_chapters_from(epub_path)?;
-    // Keep only the chapters selected in the Generate panel (None/empty = all).
-    let chapters: Vec<_> = match only {
-        Some(titles) if !titles.is_empty() => chapters .into_iter() .filter(|c| titles.iter().any(|t| t == &c.title)) .collect(),
-        _ => chapters,
-    };
-    if chapters.is_empty() {
-        anyhow::bail!("no chapters left after applying the chapter selection");
-    }
-    let total_chapters = chapters.len();
-    // The book's level, written once and reused by every engine, so a job resumed
-    // later does not move.
-    let loudness_target =
-        crate::audio_profile::loudness_target_for(output_dir, &plugin.variant_name);
-    // Marks, if this book has any: the cast is read once, and every chapter is
-    // cut at its marks. Without a cast this is None and everything below behaves
-    // exactly as before, with the single voice from the caller.
-    let cast = crate::direction::load_plan(output_dir, &crate::config::paths::reference_voices_dir()) .ok() .flatten();
-    if let Some(p) = cast.as_ref() {
-        if let Some(cb) = progress.as_deref_mut() {
-            cb(&format!(
-                "Cast found: {} characters, default speaker '{}'",
-                p.speakers.len(),
-                p.default_speaker ));
-        }
-    }
     // The profiles actually on disk: this runtime has no cloning, so a name it
     // does not know cannot become a voice, and a cast that asks for one must be
     // told rather than silently given the default.
-    let installed_profiles: Vec<String> = crate::plugin_manager::outetts_installed_voices() .into_iter() .map(|v| v.id) .collect();
-    // One seed per book: OuteTTS changes prosody between generations, and a
-    // random seed per chunk makes the narration drift from chunk to chunk.
-    let mut extra_owned = extra.clone();
-    let seed_missing = extra_owned .get("seed") .map(|s| s.trim().is_empty() || s.trim() == "-1") .unwrap_or(true);
-    if seed_missing {
-        let nanos = std::time::SystemTime::now() .duration_since(std::time::UNIX_EPOCH) .map(|d| d.as_nanos() as u64) .unwrap_or(42);
-        let seed = (nanos ^ (nanos >> 32)) % 9_999_999 + 1;
-        extra_owned.insert("seed".to_string(), seed.to_string());
-        if let Some(cb) = progress.as_deref_mut() {
-            cb(&format!("Auto seed for this book: {seed}"));
-        }
-    }
-    let extra = &extra_owned;
-    std::fs::create_dir_all(output_dir)?;
-    let recovery_path = output_dir.join("failed_chunks.json");
-
-    if let Some(cb) = progress.as_deref_mut() {
-        cb(&format!("Extracted {total_chapters} chapters"));
-    }
-
-    plugin.ensure_server_running()?;
-
-    let mut recovery_state = recovery::RecoveryState::load(output_dir).unwrap_or_default();
-
-    let chunking_changed = recovery_state.reset_if_chunking_changed();
-    recovery_state.set_meta(recovery::RecoveryMeta {
-        engine_id: Some(plugin.variant_name.clone()),
-        reference_audio: None,
+    let installed_profiles: Vec<String> = crate::plugin_manager::outetts_installed_voices()
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    let spec = crate::book_loop::BookSpec {
+        epub_path,
+        output_dir,
+        max_words,
+        max_chars,
+        ffmpeg,
         voice: None,
-        language: None,
-        extra: extra.clone(),
-        generated_at: Some(recovery::now_stamp()),
-        chunker_version: recovery::CURRENT_CHUNKER_VERSION,
-    });
-    // Persist immediately so the retry commands can resolve the engine even
-    // if the very first chapter fails or is stopped.
-    let _ = recovery_state.save(output_dir);
-    if chunking_changed {
-        if let Some(cb) = progress.as_deref_mut() {
-            cb("Text extraction/chunking changed: previous chunk records were discarded, the book will be re-synthesized.");
-        }
-    }
-    let mut done_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut rate_guard = crate::audio_check::RateGuard::new();
-    // One warning per character, not per block.
-    let mut warned_speakers: Vec<String> = Vec::new();
-
-    for (i, chapter) in chapters.iter().enumerate() {
-        if crate::commands::is_stop_requested() {
-            if let Some(cb) = progress.as_deref_mut() {
-                cb("STOP requested — saving recovery state and exiting.");
-            }
-            break;
-        }
-
-        let chapter_dir = output_dir.join(crate::utils::sanitize_filename(&chapter.title));
-        std::fs::create_dir_all(&chapter_dir)?;
-
-        // One voice per segment: a chapter is cut at its marks, then each
-        // segment is chunked with the usual budget. A piece carries the text and
-        // the character whose profile will speak it.
-        let work: Vec<(String, Option<String>, Option<String>, Option<crate::direction::Direction>)> =
-            match cast.as_ref() {
-                Some(p) => {
-                    let cut = crate::direction::segments(
-                        &chapter.text,
-                        p.marks_for(&chapter.title),
-                        &p.default_speaker, );
-                    let cut = if cut.is_empty() {
-                        vec![crate::direction::Segment {
-                            text: chapter.text.clone(),
-                            speaker: p.default_speaker.clone(),
-                            direction: None,
-                        }]
-                    } else {
-                        cut
-                    };
-                    let mut items = Vec::new();
-                    for segment in cut {
-                        let profile = p.speaker(&segment.speaker).and_then(|s| s.voice.clone());
-                        for piece in chunker::chunk_text(&segment.text, max_words, max_chars, language) {
-                            items.push((piece, Some(segment.speaker.clone()), profile.clone(), None));
-                        }
-                    }
-                    items
-                }
-                None => chunker::chunk_text(&chapter.text, max_words, max_chars, language) .into_iter() .map(|text| (text, None, None, None)) .collect(),
-            };
-        if let Some(cb) = progress.as_deref_mut() {
-            cb(&format!(
-                "Chapter {}/{}: {} ({} chunks)",
-                i + 1, total_chapters, chapter.title, work.len() ));
-        }
-
-        let mut pieces = crate::direction::PieceList {
-            version: crate::direction::CURRENT_VERSION,
-            chapter: chapter.title.clone(),
-            pieces: Vec::new(),
-        };
-        let mut wavs = Vec::with_capacity(work.len());
-        for (j, (chunk_text, speaker_id, profile, _direction)) in work.iter().enumerate() {
-            if crate::commands::is_stop_requested() {
-                if let Some(cb) = progress.as_deref_mut() {
-                    cb("STOP requested — saving recovery state and exiting.");
-                }
-                break;
-            }
-            let wav_path = chapter_dir.join(format!("chunk_{:04}.wav", j + 1));
-            if recovery_state.is_done(&chapter.title, j) && wav_path.exists() {
-                if let Some(secs) = crate::audio_check::wav_duration_seconds(&wav_path) {
-                    let _ = rate_guard.observe(chunk_text.chars().count(), secs);
-                }
-                wavs.push(wav_path);
-                continue;
-            }
-
-            // Voice for this piece: the character's speaker profile. A profile
-            // path set for the whole session is cleared, otherwise it would win
-            // over every character in the cast.
-            let mut chunk_extra = extra.clone();
-            if let (Some(_), Some(id), Some(name)) = (cast.as_ref(), speaker_id.as_ref(), profile.as_ref()) {
-                chunk_extra.insert("speaker".into(), name.clone());
-                chunk_extra.remove("speaker_json");
-                if !installed_profiles.iter().any(|p| p == name)
-                    && !warned_speakers.iter().any(|s| s == id)
-                {
-                    warned_speakers.push(id.clone());
-                    let list = if installed_profiles.is_empty() {
-                        "none is installed".to_string()
-                    } else {
-                        installed_profiles.join(", ")
-                    };
-                    if let Some(cb) = progress.as_deref_mut() {
-                        cb(&format!(
-                            "WARN: '{id}' asks for the profile '{name}', which is not on disk ({list}): the default profile is used" ));
-                    }
-                }
-            }
-            pieces.pieces.push(crate::direction::Piece {
-                index: j,
-                speaker: speaker_id.clone().unwrap_or_default(),
-                engine: None,
-                direction: None,
-                chars: chunk_text.chars().count(),
-                file: wav_path .file_name() .map(|n| n.to_string_lossy().to_string()),
-            });
-            match plugin.synthesize_chunk_internal(chunk_text, &wav_path, &chunk_extra) {
-                Ok(()) => {
-                    let suspicion = crate::audio_check::wav_duration_seconds(&wav_path) .and_then(|secs| {
-                            rate_guard.observe(chunk_text.chars().count(), secs)
-                        });
-                    if let Some(reason) = suspicion {
-                        failed_count += 1;
-                        warn!("chunk {}/{} looks incomplete: {reason}", j + 1, work.len());
-                        if let Some(cb) = progress.as_deref_mut() {
-                            cb(&format!(
-                                "WARN: chunk {}/{} looks incomplete ({reason}). Retry it in Error Recovery.",
-                                j + 1,
-                                work.len() ));
-                        }
-                        recovery_state.mark_failed(&chapter.title, j, chunk_text, &reason);
-                    } else {
-                        recovery_state.mark_done(&chapter.title, j);                        wavs.push(wav_path);
-                        done_count += 1;
-                    }
-                }
-                Err(e) => {
-                    failed_count += 1;
-                    warn!("chunk {}/{} failed: {e:#}", j + 1, work.len());
-                    if let Some(cb) = progress.as_deref_mut() {
-                        cb(&format!("WARN: chunk {}/{} failed: {}", j + 1, work.len(),
-                            e.to_string().lines().next().unwrap_or(&e.to_string())));
-                    }
-                    recovery_state.mark_failed(&chapter.title, j, chunk_text, &format!("{e:#}"));
-                }
-            }
-        }
-
-        // The piece list is what lets a retry reproduce the same voice for this
-        // block.
-        if cast.is_some() {
-            if let Err(e) = crate::direction::save_pieces(output_dir, &pieces) {
-                warn!("cannot write the piece list for '{}': {e:#}", chapter.title);
-            }
-        }
-
-        let chapter_failed = recovery_state .failed .get(&chapter.title) .map(|v| !v.is_empty()) .unwrap_or(false);
-        if chapter_failed {
-            let n = recovery_state .failed .get(&chapter.title) .map(|v| v.len()) .unwrap_or(0);
-            if let Some(cb) = progress.as_deref_mut() {
-                cb(&format!(
-                    "Merge skipped for '{}': {n} chunk(s) failed. Retry them in Error Recovery, then use Merge All Chunks.",
-                    chapter.title ));
-            }
-        } else if !wavs.is_empty() {
-            // Level drift between blocks is audible as "the mix changed". A
-            // linear gain per block towards the book's target, peaks kept under
-            // the ceiling, nothing else touched.
-            crate::loudness::match_chapter_blocks(
-                &wavs,
-                loudness_target,
-                &mut progress, );
-            let base = crate::utils::sanitize_filename(&chapter.title);
-            match merger::merge_chapter(&wavs, output_dir, &base, ffmpeg) {
-                Ok(path) => {
-                    if let Some(cb) = progress.as_deref_mut() {
-                        cb(&format!(
-                            "Merged {} chunk(s) into {}",
-                            wavs.len(),
-                            path.display() ));
-                    }
-                }
-                Err(e) => {
-                    warn!("merge failed for {}: {e:#}", chapter.title);
-                    if let Some(cb) = progress.as_deref_mut() {
-                        cb(&format!("ERROR: merge failed for {}: {}", chapter.title, e));
-                    }
-                }
-            }
-        }
-
-        let _ = std::fs::write(
-            &recovery_path,
-            serde_json::to_string_pretty(&recovery_state).unwrap_or_else(|_| "{}".to_string()), );
-        if let Some(cb) = progress.as_deref_mut() {
-            cb(&format!("Chapter {}/{} done", i + 1, total_chapters));
-        }
-    }
-
-    plugin.stop_server();
-
-    if let Some(cb) = progress.as_deref_mut() {
-        cb(&format!(
-            "Done: {done_count} chunks synthesized, {failed_count} failed across {total_chapters} chapters" ));
-    }
-    Ok(done_count)
+        language,
+        reference_audio: None,
+        only,
+    };
+    let mut run = OuteBook {
+        plugin,
+        installed_profiles,
+        warned_speakers: Vec::new(),
+    };
+    crate::book_loop::run_book(&mut run, &spec, extra, progress)
 }
 
 #[async_trait]
