@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <strong>Status: active development - v0.8.0</strong> - Qwen3-TTS, OuteTTS, VoxCPM2, Audio8-TTS and ZONOS3-Mini working end-to-end on Windows; macOS and Linux build the same engines from the official sources. See the <a href="https://github.com/ACarloGitHub/Audiobook-Generator/releases">Releases</a> page for the changelog.
+  <strong>Status: active development - v0.9.0</strong> - Qwen3-TTS, OuteTTS, VoxCPM2, Audio8-TTS and ZONOS3-Mini working end-to-end on Windows; macOS and Linux build the same engines from the official sources. See the <a href="https://github.com/ACarloGitHub/Audiobook-Generator/releases">Releases</a> page for the changelog.
 </p>
 
 <p align="center">
