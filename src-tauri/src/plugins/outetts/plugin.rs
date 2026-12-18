@@ -620,6 +620,7 @@ impl<'a> crate::book_loop::BookEngine for OuteBook<'a> {
         &mut self,
         chapter: &crate::input::Chapter,
         cast: Option<&crate::direction::Plan>,
+        _extra: &std::collections::HashMap<String, String>,
         max_words: usize,
         max_chars: usize,
         language: Option<&str>,

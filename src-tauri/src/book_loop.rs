@@ -81,6 +81,7 @@ pub trait BookEngine {
         &mut self,
         chapter: &Chapter,
         cast: Option<&Plan>,
+        extra: &HashMap<String, String>,
         max_words: usize,
         max_chars: usize,
         language: Option<&str>,
@@ -282,6 +283,7 @@ pub fn run_book<E: BookEngine>(
         let work = engine.plan_chapter(
             chapter,
             plan.as_ref(),
+            &extra,
             spec.max_words,
             max_chars,
             spec.language,
