@@ -144,41 +144,6 @@ pub fn register_save(book_dir: &Path, key: &str, text: &str) -> anyhow::Result<(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_book_key_is_stable_and_safe() {
-        let a = book_key("W:\\Documenti\\Audiobook Generator\\Il Signore degli Anelli");
-        let b = book_key("w:/documenti/audiobook generator/il signore degli anelli");
-        assert_eq!(a, b, "path separators and case do not change the key");
-        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
-        assert_ne!(a, book_key("W:\\Documenti\\altri\\libro"));
-    }
-
-    #[test]
-    fn the_register_goes_stale_when_the_cast_changes() {
-        let key = format!("test-register-{}", std::process::id());
-        let dir = std::env::temp_dir().join(format!("abg-register-book-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("cast")).unwrap();
-        std::fs::write(dir.join("cast").join("cast.json"), "{}").unwrap();
-
-        let (text, stale) = register_load(&dir, &key);
-        assert!(text.is_empty());
-        assert!(stale, "a book with a cast and no register is stale");
-
-        register_save(&dir, &key, "Decisions so far").unwrap();
-        let (text, stale) = register_load(&dir, &key);
-        assert_eq!(text, "Decisions so far");
-        assert!(!stale, "freshly written register is not stale");
-
-        std::fs::write(dir.join("cast").join("cast.json"), r#"{"changed": true}"#).unwrap();
-        let (_, stale) = register_load(&dir, &key);
-        assert!(stale, "changed cast makes the register stale");
-
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(sessions_dir(&key).parent().unwrap().parent().unwrap().join("books").join(&key));
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/assistant_store_tests.rs"]
+mod tests;

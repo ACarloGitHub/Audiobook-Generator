@@ -1293,115 +1293,18 @@ async fn download_outetts_model(
     })
 }
 
-
 fn app_models_root(_app: &AppHandle) -> PathBuf {
     crate::config::paths::models_dir()
 }
 
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/model_manager_tests.rs"]
+mod tests;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/model_manager_zonos3_registry_tests.rs"]
+mod zonos3_registry_tests;
 
-    #[test]
-    fn vox_row_quant_maps_per_quant_rows() {
-        let vox = parse_voxcpm2_engine().expect("voxcpm2 engine in registry");
-
-        let (variant, quant) = vox_row_quant("VoxCPM2 Q8_0", &vox).expect("Q8_0 row");
-        assert_eq!(variant.name, "VoxCPM2");
-        assert_eq!(quant, "Q8_0");
-        assert_eq!(
-            vox_base_lm_filename(variant, &quant).as_deref(),
-            Some("VoxCPM2-BaseLM-Q8_0.gguf")
-        );
-
-        let (variant, quant) = vox_row_quant("VoxCPM2 F16", &vox).expect("F16 row");
-        assert_eq!(variant.name, "VoxCPM2");
-        assert_eq!(quant, "F16");
-        assert_eq!(
-            vox_base_lm_filename(variant, &quant).as_deref(),
-            Some("VoxCPM2-BaseLM-F16.gguf")
-        );
-    }
-
-    #[test]
-    fn vox_row_quant_bare_name_falls_back_to_default_quant() {
-        let vox = parse_voxcpm2_engine().expect("voxcpm2 engine in registry");
-        let (_, quant) = vox_row_quant("VoxCPM2", &vox).expect("legacy bare row");
-        assert_eq!(quant, VOX_DEFAULT_QUANT);
-    }
-
-    #[test]
-    fn vox_row_quant_rejects_unknown_names() {
-        let vox = parse_voxcpm2_engine().expect("voxcpm2 engine in registry");
-        assert!(vox_row_quant("VoxCPM2 Q4_K_M", &vox).is_none());
-        assert!(vox_row_quant("Qwen3-TTS 1.7B", &vox).is_none());
-    }
-}
-
-#[cfg(test)]
-mod zonos3_registry_tests {
-    use super::*;
-
-    #[test]
-    fn core_files_are_the_backbone_the_decoder_and_the_speaker_encoder() {
-        let files = zonos3_core_files().expect("zonos3 in registry");
-        let names: Vec<&str> = files.iter().map(|f| f.filename.as_str()).collect();
-        assert_eq!(names, vec!["backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf"]);
-        assert!(files.iter().all(|f| f.url.starts_with("https://huggingface.co/Zyphra/ZONOS3-Mini/")));
-    }
-
-    #[test]
-    fn voice_files_are_clip_plus_embedding_for_all_27_official_voices() {
-        let files = zonos3_voice_files().expect("voices in registry");
-        // 27 voices x (clip + embedding)
-        assert_eq!(files.len(), 54);
-        assert!(files
-            .iter()
-            .any(|f| f.language == "Italian" && f.filename == "Ginevra_it_F_1.mp3"));
-        // The Mandarin folder contains a space: the stored URL must be encoded.
-        assert!(files.iter().all(|f| !f.url.contains(' ')));
-    }
-
-    #[test]
-    fn the_optional_voice_design_bundle_is_the_small_steer_file() {
-        let steer = zonos3_steer_file().expect("steer in registry");
-        assert_eq!(steer.filename, "steer.gguf");
-        assert!(steer.url.ends_with("/steer.gguf"));
-    }
-
-    #[test]
-    fn the_three_panel_rows_have_distinct_names() {
-        assert_ne!(ZONOS3_ROW, ZONOS3_VOICES_ROW);
-        assert_ne!(ZONOS3_ROW, ZONOS3_STEER_ROW);
-        assert_ne!(ZONOS3_VOICES_ROW, ZONOS3_STEER_ROW);
-    }
-}
-
-#[cfg(test)]
-mod download_claim_tests {
-    use super::*;
-
-    #[test]
-    fn a_second_download_of_the_same_row_is_refused_until_the_first_ends() {
-        // Phase 1: claim, second attempt fails.
-        {
-            let _first = claim_download("ZONOS3-Mini").expect("first claim");
-            let second = claim_download("ZONOS3-Mini");
-            assert!(second.is_err(), "a second claim must be refused");
-            // Another row is still free.
-            let other = claim_download("ZONOS3-Mini voices").expect("different row");
-            drop(other);
-        }
-        // Phase 2: after the first claim is dropped the row can be claimed again.
-        let again = claim_download("ZONOS3-Mini").expect("claim after release");
-        drop(again);
-    }
-
-    #[test]
-    fn the_refusal_explains_what_to_do() {
-        let _first = claim_download("Qwen3-TTS-12Hz-0.6B-Base").expect("first claim");
-        let err = claim_download("Qwen3-TTS-12Hz-0.6B-Base").unwrap_err();
-        assert!(err.contains("already downloading"), "message: {err}");
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/model_manager_download_claim_tests.rs"]
+mod download_claim_tests;

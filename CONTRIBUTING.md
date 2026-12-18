@@ -157,9 +157,11 @@ All of these must pass:
 ```bash
 npm run typecheck                  # TypeScript, no emit
 npm run build                      # frontend bundle
-cd src-tauri && cargo test         # Rust unit and integration tests
 cd src-tauri && cargo check --bins # includes the CLI/MCP binary
 ```
+
+The test suite is maintained locally in a separate folder and is not part of
+this repository: a fresh clone builds and runs without it.
 
 If your change touches generation, recovery or an engine, do a real run on a
 short book as well: the tests do not exercise the actual model binaries.
@@ -183,7 +185,7 @@ short book as well: the tests do not exercise the actual model binaries.
 - **Comments:** English, only where the code does not explain itself
 - **Naming:** `snake_case` for variables and functions, `PascalCase` for types,
   `UPPER_SNAKE_CASE` for constants
-- **Tests:** new logic ships with a test; prefer unit tests next to the code
+- **Tests:** new logic ships with a test in the local test folder (outside this repository)
 
 ## License
 

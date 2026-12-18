@@ -146,6 +146,9 @@ DEV_LOG.md
 TODO_NEXT.md
 ANALISI_ARCHITETTURALE.md
 
+# Local test toolset (LOCAL ONLY — never push to GitHub)
+AudiobookGenerator-Tests/
+
 # Local engine evaluation scratch area (binaries, models, test wavs)
 _engine_eval/
 

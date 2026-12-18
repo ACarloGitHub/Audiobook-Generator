@@ -104,58 +104,6 @@ pub fn remove(book_dir: &Path) {
     let _ = save(&records);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_registry(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("book_registry_{}_{}", name, std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("books_registry.json")
-    }
-
-    #[test]
-    fn load_missing_file_returns_empty() {
-        let p = temp_registry("missing");
-        assert!(load_from(&p).is_empty());
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn save_and_load_roundtrip() {
-        let p = temp_registry("roundtrip");
-        let book_dir = PathBuf::from("W:/Desktop/Ebook/Test Book");
-        save_to(&p, &[BookRecord {
-            book_title: "Test Book".into(),
-            book_dir: book_dir.clone(),
-            engine_id: Some("VoxCPM2 F16".into()),
-            registered_at: Some("1234".into()),
-        }])
-        .unwrap();
-        let loaded = load_from(&p);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].book_dir, book_dir);
-        assert_eq!(loaded[0].engine_id.as_deref(), Some("VoxCPM2 F16"));
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn register_deduplicates_by_book_dir() {
-        let p = temp_registry("dedup");
-        // register() writes to the real app-data path; to keep the test
-        // hermetic we exercise the dedup logic (retain by dir) directly.
-        let dir = std::env::temp_dir().join(format!("dedup_dir_{}", std::process::id()));
-        let mut records = Vec::new();
-        records.push(BookRecord {
-            book_title: "A".into(),
-            book_dir: dir.clone(),
-            engine_id: None,
-            registered_at: None,
-        });
-        records.retain(|r| r.book_dir != dir);
-        assert!(records.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_file(&p);
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/book_registry_tests.rs"]
+mod tests;

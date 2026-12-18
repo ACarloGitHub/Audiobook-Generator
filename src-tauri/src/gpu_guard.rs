@@ -180,18 +180,6 @@ fn parse_devices(text: &str) -> Vec<GpuDevice> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_cuda_line() {
-        let text = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24575 MiB, 23335 MiB free)\n";
-        let devs = parse_devices(text);
-        assert_eq!(devs.len(), 1);
-        assert_eq!(devs[0].backend, "CUDA");
-        assert_eq!(devs[0].name, "NVIDIA GeForce RTX 3090");
-        assert_eq!(devs[0].total_mib, 24575);
-        assert_eq!(devs[0].free_mib, 23335);
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/gpu_guard_tests.rs"]
+mod tests;

@@ -277,37 +277,9 @@ pub async fn web_fetch(url: String) -> Result<String, String> {
     fetch(&url).await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_search_query_is_percent_encoded() {
-        assert_eq!(encode_query("Dante Alighieri"), "Dante+Alighieri");
-        assert_eq!(encode_query("città & sé"), "citt%C3%A0+%26+s%C3%A9");
-    }
-
-    #[test]
-    fn duckduckgo_rows_become_title_url_and_snippet() {
-        let html = r#"<tr><td><a rel="nofollow" href="https://example.org/dante" class='result-link'>Dante <b>Alighieri</b></a></td></tr>
-        <tr><td class='result-snippet'>Poeta fiorentino, autore della <b>Commedia</b>.</td></tr>"#;
-        let rows = parse_results(html, 5);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "Dante Alighieri");
-        assert_eq!(rows[0].1, "https://example.org/dante");
-        assert!(rows[0].2.contains("Poeta fiorentino"));
-    }
-
-    #[test]
-    fn a_page_loses_its_scripts_tags_and_entities() {
-        let html = "<html><head><style>p{color:red}</style><script>alert(1)</script></head><body><h1>Titolo</h1><p>Un &amp; due</p></body></html>";
-        let text = html_to_text(html);
-        assert!(text.contains("Titolo"));
-        assert!(text.contains("Un & due"));
-        assert!(!text.contains("alert"));
-        assert!(!text.contains("color:red"));
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/web_tools_tests.rs"]
+mod tests;
 
 // ---------------------------------------------------------------------------
 // Professional sources first: Wikipedia (MediaWiki API) and domain ranking.
@@ -466,62 +438,10 @@ pub async fn web_wikipedia(
     wikipedia(&query, language.as_deref(), title.as_deref()).await
 }
 
-#[cfg(test)]
-mod ranking_tests {
-    use super::*;
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/web_tools_ranking_tests.rs"]
+mod ranking_tests;
 
-    #[test]
-    fn wikipedia_language_codes_follow_the_book_language() {
-        assert_eq!(wikipedia_language_code(Some("Italian")), "it");
-        assert_eq!(wikipedia_language_code(Some("fr")), "fr");
-        assert_eq!(wikipedia_language_code(None), "en");
-        assert_eq!(wikipedia_language_code(Some("Klingon")), "en");
-    }
-
-    #[test]
-    fn preferred_domains_come_before_homework_sites() {
-        let results = vec![
-            ("Compiti".to_string(), "https://www.studentville.it/lotr".to_string(), String::new()),
-            ("Voce enciclopedica".to_string(), "https://it.wikipedia.org/wiki/Il_Signore_degli_Anelli".to_string(), String::new()),
-            ("Skuola".to_string(), "https://www.skuola.net/x".to_string(), String::new()),
-            ("Tolkien Gateway".to_string(), "https://tolkiengateway.net/wiki/Main_Page".to_string(), String::new()),
-        ];
-        let ranked = rank_results(results, 4);
-        assert!(is_preferred_domain(&ranked[0].1));
-        assert!(is_preferred_domain(&ranked[1].1));
-        assert!(!is_preferred_domain(&ranked[2].1));
-        assert_eq!(ranked[0].0, "Voce enciclopedica");
-        assert_eq!(ranked[1].0, "Tolkien Gateway");
-    }
-
-    #[test]
-    fn parses_a_mediawiki_search_and_extract() {
-        let search = r#"{"query":{"search":[{"title":"Frodo Baggins","snippet":"<span>hobbit</span> del libro"}]}}"#;
-        let rows = parse_wikipedia_search(search);
-        assert_eq!(rows[0].0, "Frodo Baggins");
-        assert!(rows[0].1.contains("hobbit del libro"));
-        let extract = r#"{"query":{"pages":{"1":{"title":"Frodo Baggins","extract":"Frodo è un hobbit."}}}}"#;
-        let (title, text) = parse_wikipedia_extract(extract).unwrap();
-        assert_eq!(title, "Frodo Baggins");
-        assert_eq!(text, "Frodo è un hobbit.");
-    }
-}
-
-#[cfg(test)]
-mod ua_tests {
-    use super::*;
-
-    #[test]
-    fn the_identified_user_agent_names_the_app() {
-        assert!(APP_USER_AGENT.contains("AudiobookGenerator"));
-        assert!(APP_USER_AGENT.contains("github.com"));
-    }
-
-    #[test]
-    fn wikimedia_urls_are_recognised() {
-        assert!(is_wikimedia("https://it.wikipedia.org/w/api.php"));
-        assert!(is_wikimedia("https://en.wikipedia.org/wiki/Tolkien"));
-        assert!(is_wikimedia("https://upload.wikimedia.org/x.png"));
-        assert!(!is_wikimedia("https://www.goodreads.com/book/show/1"));
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/web_tools_ua_tests.rs"]
+mod ua_tests;

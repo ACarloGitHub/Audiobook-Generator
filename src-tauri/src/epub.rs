@@ -673,64 +673,6 @@ fn normalize_text(raw: &str) -> String {
     out.trim().to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_spaces_between_inline_tags() {
-        let html = "<p><span>con l'umore di </span><span>Elia</span><span>. Era seduto</span></p>";
-        assert_eq!(html_to_text(html), "con l'umore di Elia. Era seduto");
-    }
-
-    #[test]
-    fn keeps_whitespace_only_spans_as_word_separator() {
-        let html = "<p><span>14 marzo 1952.</span><span> </span><span>La citta</span></p>";
-        assert_eq!(html_to_text(html), "14 marzo 1952. La citta");
-    }
-
-    #[test]
-    fn paragraphs_become_newlines_not_fused_sentences() {
-        let html = "<h2><span>Titolo</span></h2><p><span>Prima.</span></p><p><span>Seconda.</span></p>";
-        assert_eq!(html_to_text(html), "Titolo\nPrima.\nSeconda.");
-    }
-
-    #[test]
-    fn source_indentation_does_not_create_paragraphs() {
-        let html = "<p>\n  <span>Una</span>\n  <span>frase.</span>\n</p>";
-        assert_eq!(html_to_text(html), "Una frase.");
-    }
-
-    #[test]
-    fn skips_scripts_and_links_but_keeps_surrounding_text() {
-        let html = "<p>Prima <a href=\"#n\">nota</a> dopo.<script>x</script></p>";
-        assert_eq!(html_to_text(html), "Prima dopo.");
-    }
-
-    #[test]
-    fn removes_soft_hyphens() {
-        assert_eq!(html_to_text("<p>im\u{00AD}portante</p>"), "importante");
-    }
-
-    #[test]
-    fn maps_iso_codes_to_engine_labels() {
-        assert_eq!(language_label("it").as_deref(), Some("Italian"));
-        assert_eq!(language_label("en-US").as_deref(), Some("English"));
-        assert_eq!(language_label("pt_BR").as_deref(), Some("Portuguese"));
-        assert_eq!(language_label("xx"), None);
-    }
-
-    #[test]
-    fn real_epub_has_no_fused_words() {
-        let path = Path::new("../test_files/test_ebook_it.epub");
-        if !path.exists() {
-            return;
-        }
-        let chapters = extract_chapters(path).expect("extract test epub");
-        assert_eq!(read_language(path).as_deref(), Some("Italian"));
-        let text = &chapters[0].text;
-        assert!(!text.contains("diElia"), "fused word still present: {text:.200}");
-        assert!(text.contains("di Elia"), "expected 'di Elia' in: {text:.200}");
-        assert!(text.contains('\n'), "expected paragraph breaks in chapter text");
-    }
-}
+#[cfg(all(test, feature = "local-tests"))]
+#[path = "../../AudiobookGenerator-Tests/rust/epub_tests.rs"]
+mod tests;

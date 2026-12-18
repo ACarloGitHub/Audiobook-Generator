@@ -12,6 +12,11 @@ default-run = "audiobook-generator"
 name = "audiobook_generator_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The test modules live in the local AudiobookGenerator-Tests folder, outside the
+# public repository; without this feature the sources build with no tests.
+local-tests = []
+
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
 
