@@ -3412,103 +3412,34 @@ async fn run_internal_generate(job_id: String) -> Result<String> {
             rec = budget.chunk_max_chars,
             max = budget .chunk_max_chars_ceiling .unwrap_or(budget.chunk_max_chars) ), );
 
-    let n: usize = if direction::cast_uses_other_engine(
-        &PathBuf::from(&params.output_dir),
-        &params.engine,
-    ) {
-        // A cast that names engines other than the book engine: every block
-        // goes to the engine of its speaker, in reading order.
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let make = |id: &str| audiobook_generator_lib::plugin_manager::plugin_for_engine(id);
-            audiobook_generator_lib::book_run::synthesize_book(
-                audiobook_generator_lib::book_run::MixedRun {
-                    epub_path: &epub,
-                    output_dir: &out,
-                    max_words: params.max_words,
-                    max_chars: params.max_chars,
-                    ffmpeg: ffmpeg.as_deref(),
-                    book_engine: &engine_c,
-                    voice: params.voice.as_deref(),
-                    language: params.language.as_deref(),
-                    reference_audio: params.reference.as_deref(),
-                    extra: &params.extra,
-                    only: params.only.as_deref(),
-                    progress: Some(cb),
-                    make_plugin: &make,
-                },
-            )
-        })
-        .await
-        .context("synthesis task panicked")??
-    } else if params.engine.starts_with("Qwen3-TTS") {
-        let paths = QwenPaths::from_app_data(&config::paths::storage_dir());
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let q = audiobook_generator_lib::plugins::qwen3tts::QwenPlugin::new(paths, &engine_c);
-            audiobook_generator_lib::plugins::qwen3tts::synthesize_book(
-                &q, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.voice.as_deref(), params.language.as_deref(),
-                params.reference.as_deref(), params.only.as_deref(),
-                &params.extra, Some(cb), )
-        }) .await .context("synthesis task panicked")??
-    } else if params.engine.starts_with("VoxCPM2") {
-        let paths = VoxCpm2Paths::from_app_data(&config::paths::storage_dir());
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let p = audiobook_generator_lib::plugins::voxcpm2::VoxCpm2Plugin::new(paths, &engine_c);
-            audiobook_generator_lib::plugins::voxcpm2::synthesize_book(
-                &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.reference.as_deref(), params.language.as_deref(),
-                params.only.as_deref(),
-                &params.extra, Some(cb), )
-        }) .await .context("synthesis task panicked")??
-    } else if params.engine.starts_with("OuteTTS") {
-        let models_dir = config::paths::models_dir().join("outetts");
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let p = audiobook_generator_lib::plugins::outetts::OuteTTSPlugin::new(models_dir, &engine_c);
-            audiobook_generator_lib::plugins::outetts::synthesize_book(
-                &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.language.as_deref(),
-                params.only.as_deref(), &params.extra, Some(cb), )
-        }) .await .context("synthesis task panicked")??
-    } else if params.engine.starts_with("Audio8") {
-        let paths = Audio8Paths::from_app_data(&config::paths::storage_dir());
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let p = audiobook_generator_lib::plugins::audio8::Audio8Plugin::new(paths, &engine_c);
-            audiobook_generator_lib::plugins::audio8::synthesize_book(
-                &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.reference.as_deref(), params.language.as_deref(),
-                params.only.as_deref(), &params.extra, Some(cb), )
-        }) .await .context("synthesis task panicked")??
-    } else if params.engine.starts_with("ZONOS3") {
-        let paths = ZonosPaths::from_app_data(&config::paths::storage_dir());
-        let engine_c = params.engine.clone();
-        let epub = PathBuf::from(&params.epub);
-        let out = PathBuf::from(&params.output_dir);
-        tokio::task::spawn_blocking(move || {
-            let p = audiobook_generator_lib::plugins::zonos3::ZonosPlugin::new(paths, &engine_c);
-            audiobook_generator_lib::plugins::zonos3::synthesize_book(
-                &p, &epub, &out, params.max_words, params.max_chars, ffmpeg.as_deref(),
-                params.voice.as_deref(), params.language.as_deref(),
-                params.reference.as_deref(), params.only.as_deref(),
-                &params.extra, Some(cb), )
-        }) .await .context("synthesis task panicked")??
-    } else {
-        bail!("engine '{}' does not support book generation", params.engine);
-    };
+    let engine_c = params.engine.clone();
+    let epub = PathBuf::from(&params.epub);
+    let out = PathBuf::from(&params.output_dir);
+    let voice = params.voice.clone();
+    let language = params.language.clone();
+    let reference = params.reference.clone();
+    let only = params.only.clone();
+    let extra = params.extra.clone();
+    let max_words = params.max_words;
+    let max_chars = params.max_chars;
+    let n: usize = tokio::task::spawn_blocking(move || {
+        let request = audiobook_generator_lib::book_synthesis::BookSynthesis {
+            engine: &engine_c,
+            epub_path: &epub,
+            output_dir: &out,
+            max_words,
+            max_chars,
+            ffmpeg: ffmpeg.as_deref(),
+            voice: voice.as_deref(),
+            language: language.as_deref(),
+            reference_audio: reference.as_deref(),
+            extra: &extra,
+            only: only.as_deref(),
+        };
+        audiobook_generator_lib::book_synthesis::synthesize_book(&request, Some(cb))
+    })
+    .await
+    .context("synthesis task panicked")??;
 
     // The verdict is appended once, by `finish_job`, from the same folder: doing
     // it here too printed it twice.

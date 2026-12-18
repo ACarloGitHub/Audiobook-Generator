@@ -1443,243 +1443,45 @@ pub async fn start_generation(
 
     let max_chars_resolved = max_chars.unwrap_or(800);
 
-    // A cast that names engines other than the book engine: every block goes to
-    // the engine of its speaker, in reading order.
-    if crate::direction::cast_uses_other_engine(&output_dir, &engine_id) {
-        let epub_task = epub.clone();
-        let out_task = out.clone();
-        let ffmpeg_task = ffmpeg.clone();
-        let book_engine_task = engine_id.clone();
-        let voice_task = voice.clone();
-        let lang_task = language.clone();
-        let ref_audio_task = reference_audio.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
+    let engine_task = engine_id.clone();
+    let epub_task = epub.clone();
+    let out_task = out.clone();
+    let ffmpeg_task = ffmpeg.clone();
+    let voice_task = voice.clone();
+    let lang_task = language.clone();
+    let ref_audio_task = reference_audio.clone();
+    let extra_task = extra_map.clone();
+    let only_task = only_chapters.clone();
 
-        let result = tokio::task::spawn_blocking(move || {
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            let make = |id: &str| crate::plugin_manager::plugin_for_engine(id);
-            crate::book_run::synthesize_book(crate::book_run::MixedRun {
-                epub_path: &epub_task,
-                output_dir: &out_task,
-                max_words,
-                max_chars: max_chars_resolved,
-                ffmpeg: ffmpeg_task.as_deref(),
-                book_engine: &book_engine_task,
-                voice: voice_task.as_deref(),
-                language: lang_task.as_deref(),
-                reference_audio: ref_audio_task.as_deref(),
-                extra: &extra_task,
-                only: only_task.as_deref(),
-                progress: Some(cb),
-                make_plugin: &make,
-            })
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
+            let _ = app_for_task.emit("generation-progress", msg.to_string());
+        });
+        let request = crate::book_synthesis::BookSynthesis {
+            engine: &engine_task,
+            epub_path: &epub_task,
+            output_dir: &out_task,
+            max_words,
+            max_chars: max_chars_resolved,
+            ffmpeg: ffmpeg_task.as_deref(),
+            voice: voice_task.as_deref(),
+            language: lang_task.as_deref(),
+            reference_audio: ref_audio_task.as_deref(),
+            extra: &extra_task,
+            only: only_task.as_deref(),
+        };
+        crate::book_synthesis::synthesize_book(&request, Some(cb))
+    })
+    .await
+    .map_err(|e| format!("synthesis task panicked: {e}"))?;
 
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
+    let _ = app.emit("generation-complete", ());
+    if result.is_ok() {
+        cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
     }
-
-    // Qwen3-TTS path
-    let qwen_any = plugin.as_any();
-    if let Some(qwen_plugin) = qwen_any.downcast_ref::<crate::plugins::qwen3tts::QwenPlugin>() {
-        let variant_name = qwen_plugin.variant_name.clone();
-        let qwen_paths = qwen_plugin.paths.clone();
-        let voice_task = voice.clone();
-        let lang_task = language.clone();
-        let ref_audio_task = reference_audio.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            let q = crate::plugins::qwen3tts::QwenPlugin::new(qwen_paths, &variant_name);
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            crate::plugins::qwen3tts::synthesize_book(
-                &q, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
-                voice_task.as_deref(),
-                lang_task.as_deref(),
-                ref_audio_task.as_deref(),
-                only_task.as_deref(),
-                &extra_task,
-                Some(cb),
-            )
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
-
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        // Keep the registry in sync: the book stays registered only while it
-        // has pending recovery work (failed chunks or a pending merge).
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
-    }
-
-    // Audio8 path
-    let audio8_any = plugin.as_any();
-    if let Some(audio8_plugin) = audio8_any.downcast_ref::<crate::plugins::audio8::Audio8Plugin>() {
-        let variant_name = audio8_plugin.variant_name.clone();
-        let audio8_paths = audio8_plugin.paths.clone();
-        let ref_audio_task = reference_audio.clone();
-        let lang_task = language.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            let p = crate::plugins::audio8::Audio8Plugin::new(audio8_paths, &variant_name);
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            crate::plugins::audio8::synthesize_book(
-                &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
-                ref_audio_task.as_deref(),
-                lang_task.as_deref(),
-                only_task.as_deref(),
-                &extra_task,
-                Some(cb),
-            )
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
-
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
-    }
-
-    // VoxCPM2 path
-    let vox_any = plugin.as_any();
-    if let Some(vox_plugin) = vox_any.downcast_ref::<crate::plugins::voxcpm2::VoxCpm2Plugin>() {
-        let variant_name = vox_plugin.variant_name.clone();
-        let vox_paths = vox_plugin.paths.clone();
-        let ref_audio_task = reference_audio.clone();
-        let lang_task = language.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            let p = crate::plugins::voxcpm2::VoxCpm2Plugin::new(vox_paths, &variant_name);
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            crate::plugins::voxcpm2::synthesize_book(
-                &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
-                ref_audio_task.as_deref(),
-                lang_task.as_deref(),
-                only_task.as_deref(),
-                &extra_task,
-                Some(cb),
-            )
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
-
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        // Keep the registry in sync: the book stays registered only while it
-        // has pending recovery work (failed chunks or a pending merge).
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
-    }
-
-    // OuteTTS path
-    let oute_any = plugin.as_any();
-    if let Some(oute_plugin) = oute_any.downcast_ref::<crate::plugins::outetts::OuteTTSPlugin>() {
-        let models_dir = oute_plugin.models_dir.clone();
-        let variant_name = oute_plugin.variant_name.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
-        // Not sent to the engine (OuteTTS detects the language itself): used only
-        // to pick the splitting rules for this book.
-        let lang_task = language.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            let p = crate::plugins::outetts::OuteTTSPlugin::new(models_dir, &variant_name);
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            crate::plugins::outetts::synthesize_book(
-                &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
-                lang_task.as_deref(),
-                only_task.as_deref(),
-                &extra_task,
-                Some(cb),
-            )
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
-
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        // Keep the registry in sync: the book stays registered only while it
-        // has pending recovery work (failed chunks or a pending merge).
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
-    }
-
-    // ZONOS3-Mini path (official native server, kept loaded for the book)
-    let zonos_any = plugin.as_any();
-    if let Some(zonos_plugin) = zonos_any.downcast_ref::<crate::plugins::zonos3::ZonosPlugin>() {
-        let variant_name = zonos_plugin.variant_name.clone();
-        let zonos_paths = zonos_plugin.paths.clone();
-        let voice_task = voice.clone();
-        let lang_task = language.clone();
-        let ref_audio_task = reference_audio.clone();
-        let extra_task = extra_map.clone();
-        let only_task = only_chapters.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            let p = crate::plugins::zonos3::ZonosPlugin::new(zonos_paths, &variant_name);
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |msg: &str| {
-                let _ = app_for_task.emit("generation-progress", msg.to_string());
-            });
-            crate::plugins::zonos3::synthesize_book(
-                &p, &epub, &out, max_words, max_chars_resolved, ffmpeg.as_deref(),
-                voice_task.as_deref(),
-                lang_task.as_deref(),
-                ref_audio_task.as_deref(),
-                only_task.as_deref(),
-                &extra_task,
-                Some(cb),
-            )
-        })
-        .await
-        .map_err(|e| format!("synthesis task panicked: {e}"))?;
-
-        let _ = app.emit("generation-complete", ());
-        if result.is_ok() {
-            cleanup_intermediate_chunks(&output_dir, delete_intermediate_chunks.unwrap_or(false), &app);
-        }
-        update_registry_for_book(&output_dir, Some(&engine_id));
-        crate::history::sync_converted_from_disk(&output_dir);
-        return result.map_err(|e| format!("book synthesis failed: {e:#}"));
-    }
-
-    Err(format!("engine '{}' synthesis not yet implemented", engine_id))
+    update_registry_for_book(&output_dir, Some(&engine_id));
+    crate::history::sync_converted_from_disk(&output_dir);
+    result.map_err(|e| format!("book synthesis failed: {e:#}"))
 }
 
 fn resolve_output_path(path: &std::path::Path) -> PathBuf {
