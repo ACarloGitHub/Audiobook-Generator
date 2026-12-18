@@ -43,8 +43,6 @@ fn init_paths() {
     config::paths::load_storage_override();
 }
 
-#[cfg(not(windows))]
-
 /// Initialise the tracing subscriber so that all `info!`, `warn!`,
 /// `debug!` calls in the library crate are actually captured.
 /// Writes to `<app_data>/abg-cli.log` (append mode).
@@ -317,26 +315,6 @@ const CROSS_ENGINE_PARAMS: [&str; 1] = ["device"];
 // ---------------------------------------------------------------------
 // MCP server (newline-delimited JSON-RPC over stdio)
 // ---------------------------------------------------------------------
-
-fn init_logging() -> tracing_appender::non_blocking::WorkerGuard {
-    let log_path = config::paths::app_data_dir().join("abg-cli.log");
-    let file = std::fs::OpenOptions::new() .create(true) .append(true) .open(&log_path) .unwrap_or_else(|e| {
-            eprintln!(
-                "[abg-cli] FATAL: cannot open log file {}: {e}",
-                log_path.display() );
-            std::process::exit(1);
-        });
-    let (non_blocking, guard) = tracing_appender::non_blocking(file);
-    tracing_subscriber::fmt() .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env() .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")), ) .with_ansi(false) .with_writer(non_blocking) .init();
-    let role = std::env::args().nth(1).unwrap_or_else(|| "cli".to_string());
-    info!(
-        "=== abg-cli starting | pid={} | role={} | log={} ===",
-        std::process::id(),
-        role,
-        log_path.display() );
-    guard
-}
 
 #[tokio::main]
 async fn main() -> Result<()> {

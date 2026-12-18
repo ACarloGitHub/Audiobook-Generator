@@ -61,6 +61,21 @@ pub(crate) fn spawn_outside_tree(exe: &Path, args: &[&str]) -> Result<u32> {
     Ok(pid)
 }
 
+#[cfg(not(windows))]
+pub(crate) fn spawn_outside_tree(exe: &Path, args: &[&str]) -> Result<u32> {
+    use std::process::{Command, Stdio};
+    let child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("failed to spawn detached process")?;
+    let pid = child.id();
+    drop(child);
+    Ok(pid)
+}
+
 pub(crate) fn jobs_dir() -> PathBuf {
     config::paths::app_data_dir().join("jobs")
 }
