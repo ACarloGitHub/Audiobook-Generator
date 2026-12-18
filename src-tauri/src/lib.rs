@@ -8,6 +8,7 @@ pub mod audio_profile;
 pub mod aurawrite;
 pub mod base_plugin;
 pub mod book_registry;
+pub mod book_loop;
 pub mod book_run;
 pub mod book_synthesis;
 pub mod chunker;
