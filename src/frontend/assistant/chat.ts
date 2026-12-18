@@ -4,16 +4,15 @@
  * (voice proposals, archive toolbox), the tools (the same definitions abg-cli
  * hands the MCP server) and the optional internet search.
  */
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { escapeHtml } from "../helpers";
 import { state } from "../state";
-import type { CastCandidateView, CastCharacterView } from "../state";
 import type { BookInfo } from "../types";
 import { buildProvider, loadProviderSettings } from "../ai/ai-client";
 import type { AIProvider, ChatMessage } from "../ai/providers";
 import { estimateInputTokens } from "../ai/token-counter";
-import { formatContextNumber, getContextWindow } from "../ai/context-window";
+import { formatContextNumber } from "../ai/context-window";
 import { getActiveManualProfile } from "../ai/manual-providers";
 import { loadBookCast } from "../cast-config";
 import {
@@ -24,40 +23,20 @@ import {
     type ToolCall,
     type ToolDefinition,
 } from "./tool-protocol";
+import type { ChatEntry, SessionFile, SessionSummary } from "./chat-types";
+import { attachCandidateHandlers, refreshVoiceArchive } from "./chat-whiteboard";
+import { computeContextStats } from "./chat-context";
+import { attachDivider } from "./chat-split";
+import { cliOutdatedReason, setWebSearch, webSearchEnabled, WEB_QUERY_TOOL } from "./chat-tools";
+import { renderChatPaneHtml, sessionSelectHtml } from "./chat-view";
 
-export interface ChatEntry {
-    role: "user" | "assistant" | "tool" | "notice";
-    content: string;
-    toolName?: string;
-    toolCalls?: ToolCall[];
-    /** Reasoning the model returned with its reply, shown in a collapsible block. */
-    thinking?: string;
-    /** True when a tool entry carries an error instead of a result. */
-    isError?: boolean;
-}
-
-interface SessionSummary {
-    id: string;
-    title: string;
-    created_at: number;
-    updated_at: number;
-    closed: boolean;
-}
-
-interface SessionFile {
-    version: number;
-    title: string;
-    created_at: number;
-    updated_at: number;
-    closed: boolean;
-    last_input_tokens: number;
-    messages: ChatEntry[];
-}
-
+export type { ChatEntry } from "./chat-types";
+export { computeContextStats, CTX_DANGER, CTX_WARN } from "./chat-context";
+export { clampSplitRatio } from "./chat-split";
+export { cliOutdatedReason } from "./chat-tools";
+export { renderCharactersPane } from "./chat-whiteboard";
 const MAX_TOOL_ROUNDS = 10;
 const MAX_REGISTER_CHARS = 6000;
-const WEB_SEARCH_KEY = "abg-assistant-web-search";
-
 const SCAN_PROMPT =
     "Scan the book chapter by chapter: read each chapter with the book tool, fill or update each character's sheet " +
     "(name, role, description, notes, colour) with `cast action=sheet`, keep the reading position there so the scan " +
@@ -67,47 +46,6 @@ const CLOSE_PROMPT =
     "Before closing this session, update the book register with `book action=register` (write the `content` you want " +
     "to keep): decisions, reasons, next steps, anything the next session needs to know. Then reply with one short " +
     "confirmation.";
-
-const WEB_QUERY_TOOL: ToolDefinition = {
-    name: "web_query",
-    description:
-        "Professional web sources first. action=wikipedia: search Wikipedia in the book's language and read the article (optional title); " +
-        "action=search: DuckDuckGo, optional site (e.g. it.wikipedia.org) and limit, preferred encyclopedic sources come first; " +
-        "action=fetch: read a URL as text. Use Wikipedia and encyclopedic/publisher sources; never rely on homework sites. " +
-        "Only the query and the address read leave this computer.",
-    inputSchema: {
-        type: "object",
-        properties: {
-            action: { type: "string", enum: ["wikipedia", "search", "fetch"] },
-            query: { type: "string" },
-            url: { type: "string" },
-            limit: { type: "number" },
-            site: { type: "string" },
-            title: { type: "string" },
-            language: { type: "string" },
-        },
-        required: ["action"],
-    },
-};
-
-/** What the executable lacks compared to the app, or null when it is current. */
-export function cliOutdatedReason(tools: ToolDefinition[] | null): string | null {
-    if (!tools) return null;
-    const actions = (name: string): string[] => {
-        const tool = tools.find((t) => t.name === name);
-        const props = (
-            tool?.inputSchema as { properties?: Record<string, { enum?: string[] }> } | undefined
-        )?.properties;
-        return props?.action?.enum ?? [];
-    };
-    const missing: string[] = [];
-    if (!actions("configure").includes("set_library")) missing.push("configure set_library");
-    if (!actions("book").includes("register")) missing.push("book register");
-    if (!actions("cast").includes("sheet")) missing.push("cast sheet");
-    if (!actions("cast").includes("candidates")) missing.push("cast candidates");
-    return missing.length > 0 ? missing.join(", ") : null;
-}
-
 let messages: ChatEntry[] = [];
 let sessionId: string | null = null;
 let sessionCreatedAt = 0;
@@ -124,23 +62,6 @@ let statusMessage = "";
 let stepText = "";
 let lastBookInfo: BookInfo | null = null;
 let archiveTriedFor: string | null = null;
-
-export function webSearchEnabled(): boolean {
-    try {
-        return localStorage.getItem(WEB_SEARCH_KEY) === "1";
-    } catch {
-        return false;
-    }
-}
-
-function setWebSearch(on: boolean): void {
-    try {
-        localStorage.setItem(WEB_SEARCH_KEY, on ? "1" : "0");
-    } catch {
-        // storage unavailable: the switch still works for this session
-    }
-}
-
 function chatKey(): string {
     return state.bookDir || "general";
 }
@@ -238,17 +159,6 @@ export async function ensureChatLoaded(render: () => void): Promise<void> {
     }
     render();
 }
-
-async function refreshVoiceArchive(): Promise<void> {
-    try {
-        state.voiceArchive = await invoke<{ folder: string; voices: import("../state").VoiceArchiveEntry[] }>(
-            "voice_archive_list",
-        );
-    } catch (e) {
-        console.warn("voice_archive_list failed:", e);
-    }
-}
-
 /** Notices left by Configuration saves become visible entries of the chat. */
 function syncNotices(): void {
     if (state.assistantNotices.length === 0) return;
@@ -602,209 +512,6 @@ export async function releaseModelMemory(): Promise<string> {
         return e instanceof Error ? e.message : String(e);
     }
 }
-
-function messagesHtml(): string {
-    if (messages.length === 0) {
-        return `<p class="field-help chat-empty">No messages yet. Ask about the loaded book, or press "Scan book" to let the agent read it chapter by chapter and fill the character sheets.</p>`;
-    }
-    return messages
-        .map((m) => {
-            if (m.role === "tool") {
-                const clean = m.content.replace(/^\[INSTRUCTION:[^\]]*\]\s*/i, "").trim();
-                const firstLine = clean.split("\n")[0];
-                const summary = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine;
-                return `<details class="chat-msg chat-tool${m.isError ? " chat-tool-error" : ""}"${m.isError ? " open" : ""}>
-                  <summary><span class="chat-tool-name">tool · ${escapeHtml(m.toolName ?? "")}</span> ${escapeHtml(summary)}</summary>
-                  <pre>${escapeHtml(clean)}</pre>
-                </details>`;
-            }
-            if (m.role === "notice") {
-                return `<div class="chat-msg chat-notice">${escapeHtml(m.content)}</div>`;
-            }
-            const thinking = m.thinking
-                ? `<details class="chat-thinking"><summary>Thinking</summary><pre>${escapeHtml(m.thinking)}</pre></details>`
-                : "";
-            const calls = m.toolCalls?.length
-                ? `<div class="chat-calls">${m.toolCalls
-                      .map((c) => `<span class="chat-call">→ ${escapeHtml(c.name)}</span>`)
-                      .join("")}</div>`
-                : "";
-            const body = m.content
-                ? `<div class="chat-text">${escapeHtml(m.content)}</div>`
-                : "";
-            return `<div class="chat-msg chat-${m.role}">${thinking}${body}${calls}</div>`;
-        })
-        .join("");
-}
-
-// ---------------------------------------------------------------------------
-// Characters whiteboard
-
-function engineShort(engine: string): string {
-    return engine
-        .replace("Qwen3-TTS-12Hz-", "Qwen ")
-        .replace("OuteTTS-1.0-", "OuteTTS ")
-        .replace("Audio8-TTS-Realistic", "Audio8");
-}
-
-function candidateMeasures(cand: CastCandidateView): string {
-    const m = cand.measures;
-    if (!m) return "";
-    const bits: string[] = [];
-    if (typeof m.seconds === "number") bits.push(`${m.seconds}s`);
-    if (typeof m.chars_per_second === "number") bits.push(`${m.chars_per_second} c/s`);
-    if (typeof m.median_f0_hz === "number") bits.push(`${Math.round(m.median_f0_hz)} Hz`);
-    return bits.join(" · ");
-}
-
-function audioTag(file: string | null | undefined): string {
-    if (!file) return "";
-    return `<audio controls preload="none" class="cand-audio" src="${escapeHtml(convertFileSrc(file))}"></audio>`;
-}
-
-function renderCandidateRow(character: CastCharacterView, cand: CastCandidateView): string {
-    const label = cand.note || cand.voice || "candidate";
-    const engine = cand.engine ? engineShort(cand.engine) : "book engine";
-    const voice = cand.voice || (cand.reference_audio ? "reference" : "");
-    const measures = candidateMeasures(cand);
-    return `<div class="cand-row" draggable="true" data-drag-char="${escapeHtml(character.id)}" data-drag-cand="${escapeHtml(cand.id)}">
-      <div class="cand-head">
-        <span class="cand-label">${escapeHtml(label)}</span>
-        <span class="cand-meta">${escapeHtml(engine)}${voice ? ` · ${escapeHtml(voice)}` : ""}${measures ? ` · ${escapeHtml(measures)}` : ""}</span>
-      </div>
-      ${audioTag(cand.file)}
-      <div class="cand-actions">
-        <button class="btn-primary cand-btn" data-use-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Assign this voice to the character">Use</button>
-        <button class="btn-secondary cand-btn" data-keep-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Keep in the voice archive for other characters">Keep</button>
-        <button class="btn-secondary cand-btn" data-del-cand="${escapeHtml(cand.id)}" data-character="${escapeHtml(character.id)}" title="Discard this proposal">✕</button>
-      </div>
-    </div>`;
-}
-
-function renderCharacterRow(c: CastCharacterView): string {
-    const color = c.color || "#8a8a8a";
-    const name = c.name || c.id;
-    const voice = c.voice || (c.reference_audio ? "reference" : "");
-    const engine = c.engine ? engineShort(c.engine) : "book engine";
-    const assigned = voice ? `${engine} · ${voice}` : "voice to choose";
-    const byUser = c.voice_set_by === "user" ? " (chosen by you)" : "";
-    const candidates = (c.candidates ?? []).map((cand) => renderCandidateRow(c, cand)).join("");
-    const sheet = `<details class="char-sheet-box">
-        <summary>Description</summary>
-        ${c.description ? `<p class="char-desc">${escapeHtml(c.description)}</p>` : `<p class="field-help">No description yet: the agent fills it while reading or after a web search.</p>`}
-        ${c.role ? `<p class="field-help">Role: ${escapeHtml(c.role)}</p>` : ""}
-        ${c.notes ? `<p class="field-help">Notes: ${escapeHtml(c.notes)}</p>` : ""}
-      </details>`;
-    return `<div class="char-row" data-drop-character="${escapeHtml(c.id)}">
-      <div class="char-line">
-        <span class="cast-dot" style="background:${escapeHtml(color)}"></span>
-        <div class="char-body">
-          <div class="char-name">${escapeHtml(name)}${c.role ? ` <span class="char-role">${escapeHtml(c.role)}</span>` : ""}</div>
-          <div class="char-voice">${escapeHtml(assigned)}${escapeHtml(byUser)}</div>
-        </div>
-        <button class="btn-secondary char-configure" data-cast-edit="${escapeHtml(c.id)}" title="Set this character's engine, voice and parameters in Configuration">Configure</button>
-      </div>
-      ${sheet}
-      ${candidates ? `<div class="cand-list">${candidates}</div>` : ""}
-    </div>`;
-}
-
-function archiveHtml(): string {
-    const archive = state.voiceArchive;
-    const voices = archive?.voices ?? [];
-    const rows = voices
-        .map((v) => {
-            const clip = v.reference_audio && archive ? `${archive.folder.replace(/[\\/]$/, "")}/${v.reference_audio}` : null;
-            return `<div class="cand-row archive-row">
-              <div class="cand-head">
-                <span class="cand-label">${escapeHtml(v.name)}</span>
-                <span class="cand-meta">${escapeHtml(v.engine_id ? engineShort(v.engine_id) : "")}${v.voice ? ` · ${escapeHtml(v.voice)}` : ""}${v.language ? ` · ${escapeHtml(v.language)}` : ""}</span>
-              </div>
-              ${v.description ? `<div class="char-desc">${escapeHtml(v.description)}</div>` : ""}
-              ${audioTag(clip)}
-              <div class="cand-actions">
-                <button class="btn-secondary cand-btn" data-del-archive="${escapeHtml(v.id)}" title="Delete this voice from the archive">Delete</button>
-              </div>
-            </div>`;
-        })
-        .join("");
-    return `<details class="archive-box">
-      <summary>Voice archive (${voices.length}) — voices kept for reuse</summary>
-      <div class="btn-row" style="margin:6px 0">
-        <button class="btn-secondary" id="archive-open-folder">Open voices folder</button>
-        <span class="field-help">${escapeHtml(archive?.folder ?? "")}</span>
-      </div>
-      ${rows || `<p class="field-help">The archive is empty: keep a proposal with "Keep" or a recording with voice action=add.</p>`}
-    </details>`;
-}
-
-/** Characters pane content (the outer pane element is in renderAssistant). */
-export function renderCharactersPane(): string {
-    const cast = state.bookCast;
-    const chars = cast && cast.exists ? cast.cast : [];
-    const rows =
-        chars.length === 0
-            ? `<p class="field-help">No characters yet. Load a book and press "Scan book": the agent reads it chapter by chapter and fills a sheet for every character.</p>`
-            : chars.map((c) => renderCharacterRow(c)).join("");
-    const reading = cast?.reading;
-    const readingHtml =
-        reading && (reading.chapter || reading.note)
-            ? `<p class="field-help">Reading position: ${escapeHtml(reading.chapter ?? "")}${
-                  reading.note ? ` — ${escapeHtml(reading.note)}` : ""
-              }</p>`
-            : "";
-    const covered = (cast?.coverage ?? []).filter((r) => r.marks > 0).length;
-    const total = cast?.coverage?.length ?? 0;
-    const coverageHtml =
-        total > 0 ? `<p class="field-help">Marks in ${covered} of ${total} chapters.</p>` : "";
-    return `<div class="assistant-pane-head">
-        <h2>Characters</h2>
-        <button class="btn-secondary" id="assistant-scan-btn" ${state.bookDir ? "" : "disabled"} title="Read the book chapter by chapter and fill the character sheets">Scan book</button>
-      </div>
-      ${readingHtml}
-      ${coverageHtml}
-      <div class="char-list">${rows}</div>
-      ${archiveHtml()}`;
-}
-
-// ---------------------------------------------------------------------------
-// Chat pane
-
-/** Context usage of the conversation: provider count if known, estimate otherwise. */
-export interface ContextStats {
-    used: number;
-    window: number;
-    ratio: number;
-    warn: boolean;
-    danger: boolean;
-}
-
-export const CTX_WARN = 0.7;
-export const CTX_DANGER = 0.85;
-
-export function computeContextStats(
-    provider: string,
-    model: string,
-    usedOverride: number,
-    estimated: number,
-): ContextStats | null {
-    if (!model) return null;
-    const entry = getContextWindow(provider, model);
-    const used = usedOverride > 0 ? usedOverride : estimated;
-    const contextWindow = entry.context;
-    if (!contextWindow || contextWindow <= 0) {
-        return { used, window: 0, ratio: 0, warn: false, danger: false };
-    }
-    const ratio = used / contextWindow;
-    return {
-        used,
-        window: contextWindow,
-        ratio,
-        warn: ratio >= CTX_WARN,
-        danger: ratio >= CTX_DANGER,
-    };
-}
-
 function contextStatsHtml(): string {
     const settings = loadProviderSettings();
     const model =
@@ -829,26 +536,10 @@ function contextStatsHtml(): string {
         : "";
     return `<p class="field-help${cls}">Context: ${formatContextNumber(stats.used)} of ${formatContextNumber(stats.window)} tokens (${pct}%)${advice}</p>`;
 }
-
 function sessionTitle(id: string): string {
     const found = sessionList.find((s) => s.id === id);
     return found?.title || "New chat";
 }
-
-function sessionSelectHtml(): string {
-    if (sessionList.length === 0) return "";
-    return `<select class="select chat-session-select" id="chat-session-select" title="Conversations of this book">
-        ${sessionList
-            .map(
-                (s) =>
-                    `<option value="${escapeHtml(s.id)}"${s.id === sessionId ? " selected" : ""}>${escapeHtml(
-                        `${s.title} — ${new Date(s.updated_at || s.created_at).toLocaleString()}`,
-                    )}${s.closed ? " (closed)" : ""}</option>`,
-            )
-            .join("")}
-      </select>`;
-}
-
 /** Chat pane content (the outer pane element is in renderAssistant). */
 export function renderChatPane(bookInfo: BookInfo | null): string {
     lastBookInfo = bookInfo;
@@ -858,253 +549,22 @@ export function renderChatPane(bookInfo: BookInfo | null): string {
     const bookLine = bookInfo
         ? `Book: <strong>${escapeHtml(bookInfo.title)}</strong> · ${bookInfo.chapters.length} chapters`
         : "No book loaded.";
-    const web = webSearchEnabled();
-    const status = statusMessage ? `<p class="field-help">${escapeHtml(statusMessage)}</p>` : "";
-    const usage = contextStatsHtml();
-    const title = sessionId ? sessionTitle(sessionId) : "New chat";
-    const outdated = cliOutdatedReason(toolsCache);
-    const outdatedHtml = outdated
-        ? `<p class="field-help chat-context-danger">The abg-cli executable is older than the app (missing: ${escapeHtml(
-              outdated,
-          )}). Rebuild it with "cargo build --bin abg-cli" or reinstall the app.</p>`
-        : "";
-    return `
-      <div class="assistant-pane-head">
-        <h2>Chat${sessionClosed ? " (closed)" : ""}</h2>
-        <span class="cast-banner-actions">
-          <button class="btn-secondary" id="assistant-web-toggle" title="${
-              web
-                  ? "Internet search is on: the search words and the pages read leave this computer"
-                  : "Internet search is off: the agent cannot reach the internet"
-          }">${web ? "Internet search: ON" : "Internet search: OFF"}</button>
-          <button class="btn-secondary" id="assistant-release-btn" ${localProvider ? "" : "disabled"} title="${
-              localProvider
-                  ? "Ask the local server to unload the model and free its memory"
-                  : "The model runs remotely: there is no memory to free here"
-          }">Release model memory</button>
-        </span>
-      </div>
-      <div class="assistant-book-row">
-        <span class="field-help">${bookLine}</span>
-        <button class="btn-secondary" id="assistant-open-book-btn">Open ebook…</button>
-      </div>
-      <div class="chat-session-row">
-        <span class="chat-session-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
-        ${sessionSelectHtml()}
-        <button class="btn-secondary" id="chat-new-btn" ${busy || state.generationRunning ? "disabled" : ""} title="Start a new conversation">New chat</button>
-        <button class="btn-secondary" id="chat-close-summarize-btn" ${busy || state.generationRunning ? "disabled" : ""} title="Let the agent write the register, then start a new conversation">Close &amp; summarize</button>
-        <button class="btn-secondary" id="chat-delete-btn" ${busy ? "disabled" : ""} title="Delete this conversation">✕</button>
-      </div>
-      ${status}
-      ${outdatedHtml}
-      ${usage}
-      ${busy ? `<div class="chat-working"><span class="chat-spinner"></span>The agent is working…${stepText ? ` <span class="chat-step">${escapeHtml(stepText)}</span>` : ""}</div>` : ""}
-      <div class="chat-log" id="chat-log">${messagesHtml()}</div>
-      <div class="chat-input-row">
-        <textarea class="text-input" id="chat-input" rows="2" placeholder="Write to the assistant… (Enter to send, Shift+Enter for a new line)" ${
-            busy || state.generationRunning ? "disabled" : ""
-        }></textarea>
-        <button class="btn-primary" id="chat-send-btn" ${busy || state.generationRunning ? "disabled" : ""}>Send</button>
-        <button class="btn-secondary" id="chat-stop-btn" ${busy ? "" : "disabled"}>Stop</button>
-      </div>
-    `;
-}
-
-const SPLIT_KEY = "abg-assistant-split";
-const SPLIT_DEFAULT = 0.38;
-const SPLIT_MIN = 0.2;
-const SPLIT_MAX = 0.8;
-
-/** Clamp the characters pane share of the width. */
-export function clampSplitRatio(ratio: number): number {
-    if (!Number.isFinite(ratio)) return SPLIT_DEFAULT;
-    return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, ratio));
-}
-
-function loadSplitRatio(): number {
-    try {
-        const raw = localStorage.getItem(SPLIT_KEY);
-        if (raw !== null) return clampSplitRatio(Number(raw));
-    } catch {
-        // storage unavailable: default
-    }
-    return SPLIT_DEFAULT;
-}
-
-function saveSplitRatio(ratio: number): void {
-    try {
-        localStorage.setItem(SPLIT_KEY, String(ratio));
-    } catch {
-        // ignored
-    }
-}
-
-function applySplitRatio(ratio: number): void {
-    const chars = document.getElementById("assistant-chars-pane");
-    const chat = document.getElementById("assistant-chat-pane");
-    if (chars) chars.style.flexGrow = String(ratio);
-    if (chat) chat.style.flexGrow = String(1 - ratio);
-}
-
-function attachDivider(render: () => void): void {
-    applySplitRatio(loadSplitRatio());
-    const divider = document.getElementById("assistant-divider");
-    const split = document.getElementById("assistant-split");
-    if (!divider || !split) return;
-    let dragging = false;
-    const setFromClientX = (clientX: number): number => {
-        const rect = split.getBoundingClientRect();
-        if (rect.width <= 0) return SPLIT_DEFAULT;
-        const ratio = clampSplitRatio((clientX - rect.left) / rect.width);
-        applySplitRatio(ratio);
-        return ratio;
-    };
-    divider.addEventListener("pointerdown", (e) => {
-        dragging = true;
-        divider.setPointerCapture(e.pointerId);
-        divider.classList.add("assistant-divider-active");
-        e.preventDefault();
-    });
-    divider.addEventListener("pointermove", (e) => {
-        if (!dragging) return;
-        setFromClientX(e.clientX);
-    });
-    const endDrag = (e: PointerEvent): void => {
-        if (!dragging) return;
-        dragging = false;
-        divider.classList.remove("assistant-divider-active");
-        const ratio = setFromClientX(e.clientX);
-        saveSplitRatio(ratio);
-        render();
-    };
-    divider.addEventListener("pointerup", endDrag);
-    divider.addEventListener("pointercancel", () => {
-        dragging = false;
-        divider.classList.remove("assistant-divider-active");
-    });
-    divider.addEventListener("dblclick", () => {
-        applySplitRatio(SPLIT_DEFAULT);
-        saveSplitRatio(SPLIT_DEFAULT);
-        render();
+    return renderChatPaneHtml({
+        bookLine,
+        status: statusMessage,
+        outdated: cliOutdatedReason(toolsCache) ?? "",
+        usage: contextStatsHtml(),
+        title: sessionId ? sessionTitle(sessionId) : "New chat",
+        sessionSelect: sessionSelectHtml(sessionList, sessionId),
+        messages,
+        busy,
+        generationRunning: state.generationRunning,
+        sessionClosed,
+        localProvider,
+        web: webSearchEnabled(),
+        stepText,
     });
 }
-
-// ---------------------------------------------------------------------------
-// Candidates and archive actions
-
-async function castAction(
-    command: string,
-    args: Record<string, unknown>,
-    render: () => void,
-): Promise<void> {
-    try {
-        const result = await invoke<{ ok: boolean; errors?: string[]; notice?: string }>(command, args);
-        if (!result.ok) {
-            alert(`Cannot do that:\n${(result.errors ?? []).join("\n")}`);
-            return;
-        }
-        if (result.notice) state.assistantNotices.push(result.notice);
-        if (state.bookDir) state.bookCast = await loadBookCast(state.bookDir);
-    } catch (e) {
-        alert(`Failed: ${e}`);
-    }
-    render();
-}
-
-function attachCandidateHandlers(render: () => void): void {
-    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-use-cand]"))) {
-        btn.addEventListener("click", () => {
-            void castAction(
-                "cast_use_candidate",
-                {
-                    bookDir: state.bookDir,
-                    characterId: btn.dataset.character,
-                    candidateId: btn.dataset.useCand,
-                },
-                render,
-            );
-        });
-    }
-    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-keep-cand]"))) {
-        btn.addEventListener("click", () => {
-            void castAction(
-                "cast_keep_candidate",
-                {
-                    bookDir: state.bookDir,
-                    characterId: btn.dataset.character,
-                    candidateId: btn.dataset.keepCand,
-                },
-                render,
-            ).then(() => refreshVoiceArchive()).then(() => render());
-        });
-    }
-    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-del-cand]"))) {
-        btn.addEventListener("click", () => {
-            void castAction(
-                "cast_remove_candidate",
-                {
-                    bookDir: state.bookDir,
-                    characterId: btn.dataset.character,
-                    candidateId: btn.dataset.delCand,
-                },
-                render,
-            );
-        });
-    }
-    // Drag a proposal from one character to another.
-    let dragPayload: { char: string; cand: string } | null = null;
-    for (const row of Array.from(document.querySelectorAll<HTMLElement>("[data-drag-cand]"))) {
-        row.addEventListener("dragstart", (e) => {
-            dragPayload = { char: row.dataset.dragChar ?? "", cand: row.dataset.dragCand ?? "" };
-            e.dataTransfer?.setData("text/plain", `${dragPayload.char}|${dragPayload.cand}`);
-        });
-    }
-    for (const charRow of Array.from(document.querySelectorAll<HTMLElement>("[data-drop-character]"))) {
-        charRow.addEventListener("dragover", (e) => {
-            if (dragPayload) e.preventDefault();
-        });
-        charRow.addEventListener("drop", (e) => {
-            e.preventDefault();
-            const target = charRow.dataset.dropCharacter ?? "";
-            if (!dragPayload || !target || dragPayload.char === target) return;
-            const payload = dragPayload;
-            dragPayload = null;
-            void castAction(
-                "cast_move_candidate",
-                {
-                    bookDir: state.bookDir,
-                    fromCharacter: payload.char,
-                    candidateId: payload.cand,
-                    toCharacter: target,
-                },
-                render,
-            );
-        });
-    }
-    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-del-archive]"))) {
-        btn.addEventListener("click", async () => {
-            if (!confirm("Delete this voice from the archive?")) return;
-            try {
-                await invoke("voice_archive_remove", { id: btn.dataset.delArchive });
-                await refreshVoiceArchive();
-            } catch (e) {
-                alert(`Could not delete: ${e}`);
-            }
-            render();
-        });
-    }
-    const openArchive = document.getElementById("archive-open-folder");
-    if (openArchive) {
-        openArchive.addEventListener("click", async () => {
-            try {
-                await invoke("open_library_folder", { path: state.voiceArchive?.folder ?? null });
-            } catch (e) {
-                alert(`Could not open the folder: ${e}`);
-            }
-        });
-    }
-}
-
 export function attachChatListeners(render: () => void): void {
     void ensureChatLoaded(render);
     if (toolsCache === null) {
